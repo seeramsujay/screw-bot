@@ -1,0 +1,9 @@
+# Camera intrinsic calibration (1080p ceiling CCTV, fx ~ 960 px)
+image_width: 1920
+image_height: 1080
+camera_matrix:
+  - [960.0, 0.0, 960.0]
+  - [0.0, 960.0, 540.0]
+  - [0.0, 0.0, 1.0]
+dist_coeffs: [0.0, 0.0, 0.0, 0.0, 0.0]
+reprojection_rms_px: 0.0

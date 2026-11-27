@@ -1,0 +1,49 @@
+# Rover physical, kinematic, and calibration parameters
+rover_id: "screw-bot-01"
+dimensions_m:
+  length: 0.280
+  width: 0.240
+  height: 0.095
+  drum_lever_arm_m: 0.115
+  wheel_radius_m: 0.030
+  track_width_m: 0.200
+  encoder_ticks_per_rev: 700
+
+fiducial:
+  dictionary: "DICT_4X4_50"
+  tag_id: 7
+  tag_size_m: 0.150
+
+ekf:
+  loop_hz: 100.0
+  ring_buffer_sec: 5.0
+  q_s_per_m: 0.0025
+  q_theta_rad2: 0.0004
+  q_bias_rad2_s: 1.0e-7
+  r_cam_xy_m2: 0.0004
+  r_cam_theta_rad2: 0.0025
+  reacq_inflate_factor: 3.0
+  reacq_inflate_frames: 3
+  mahalanobis_chi2_3dof: 11.345
+  mahalanobis_chi2_2dof: 9.210
+  tag_area_tol: 0.25
+
+transit_lag_s:
+  1: 0.65   # Small_M3_M4
+  2: 0.78   # Medium_M5_M6
+  3: 0.92   # Large_M8_Plus
+
+network:
+  telemetry_port: 5005
+  cmd_port: 5006
+  bin_drop_port: 5007
+  fpv_port: 5008
+  clock_sync_port: 5009
+  rover_ip: "192.168.1.50"
+  watchdog_ms: 500
+
+planning:
+  sweep_spacing_m: 0.18
+  cruise_speed_ms: 0.25
+  obstacle_inflation_m: 0.18
+  bumper_hole_size_m: 0.25
