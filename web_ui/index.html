@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Screw-Bot | Spatial Provenance &amp; Fleet Dock</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+  />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot"></span>
+      <h1>Screw-Bot Dock</h1>
+      <span class="badge" id="mission-badge">IDLE</span>
+    </div>
+    <div class="controls">
+      <button class="btn primary" id="btn-start">Start Sweep</button>
+      <button class="btn" id="btn-pause">Pause</button>
+      <button class="btn" id="btn-stop">Stop</button>
+      <button class="btn accent" id="btn-demo">Run Demo Sim</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="map-panel">
+      <div id="garage-map"></div>
+      <div class="legend">
+        <span><i class="swatch blue"></i> Small (M3-M4)</span>
+        <span><i class="swatch green"></i> Medium (M5-M6)</span>
+        <span><i class="swatch orange"></i> Large (M8-M12+)</span>
+        <span><i class="swatch red"></i> Tire / Hard Exclusion</span>
+        <span><i class="swatch mint"></i> Sweepable Undercarriage</span>
+      </div>
+    </section>
+
+    <aside class="sidebar">
+      <div class="card">
+        <h2>Rover Telemetry (DC-EKF)</h2>
+        <div class="kv-grid">
+          <div><label>Pose (X, Y)</label><span id="pose-xy">0.00, 0.00 m</span></div>
+          <div><label>Heading</label><span id="pose-theta">0.0 deg</span></div>
+          <div><label>1-Sigma Unc.</label><span id="pose-sigma">0.0 mm</span></div>
+          <div><label>CCTV Link</label><span id="pose-occ">LOCKED</span></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>Recovered Fasteners (<span id="event-count">0</span>)</h2>
+          <select id="bin-filter">
+            <option value="">All Bins</option>
+            <option value="Small_M3_M4">Small (M3-M4)</option>
+            <option value="Medium_M5_M6">Medium (M5-M6)</option>
+            <option value="Large_M8_Plus">Large (M8-M12+)</option>
+          </select>
+        </div>
+        <ul id="event-list" class="event-list"></ul>
+      </div>
+    </aside>
+  </main>
+
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    crossorigin=""
+  ></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
