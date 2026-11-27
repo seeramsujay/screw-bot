@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# Databases & runtime artifacts
+*.db
+*.sqlite
+*.sqlite3
+snapshots/
+logs/
+
+# PlatformIO / Firmware
+firmware/esp32_rover/.pio/
+firmware/esp32_rover/.vscode/
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
+*.swp
