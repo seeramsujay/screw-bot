@@ -19,6 +19,9 @@ bool udp_comms_poll_cmd(VelocityCommandPacket* out_cmd, uint32_t* out_last_rx_ms
 void udp_comms_send_telemetry(const TelemetryPacket& pkt);
 void udp_comms_poll_clock_sync();
 
+bool tof_head_init(const char* dock_ip);
+void tof_head_stop();
+
 void udp_camera_init(const char* dock_ip);
 void udp_camera_stream_frame();
 
@@ -106,6 +109,7 @@ void setup() {
     imu_init();
     piezo_bins_init();
     udp_comms_init(DOCK_IP);
+    tof_head_init(DOCK_IP);
     g_last_cmd_ms = millis();
 
     xTaskCreatePinnedToCore(camera_task, "cam_task", 8192, nullptr, 1, nullptr, 0);

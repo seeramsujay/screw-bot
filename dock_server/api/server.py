@@ -177,6 +177,26 @@ def create_app(db_path: str | Path = "provenance.db") -> FastAPI:
         await _broadcast(runtime, {"type": "state", "data": runtime.state_payload()})
         return {"simulated_steps": steps, "logged_events": len(new_events), "state": runtime.state_payload()}
 
+    @app.post("/api/pickup/sim_run")
+    async def pickup_sim_run(seed: int = 0, arm: bool = True, max_time_s: float = 900.0) -> Dict[str, Any]:
+        """Run the ToF + semantic-map + drum/DUM-E pickup mission in the simulator."""
+        from dock_server.mission.run_pickup import run_sim
+
+        report, mission = await asyncio.get_running_loop().run_in_executor(
+            None, lambda: run_sim(arm, seed, max_time_s, False)
+        )
+        runtime.semantic_map = mission.world.map
+        return report
+
+    @app.get("/api/semantic/objects")
+    def semantic_objects() -> Dict[str, Any]:
+        """Floor objects from the last pickup mission (Semantic Mapping Engine format)."""
+        sm = getattr(runtime, "semantic_map", None)
+        if sm is None:
+            return {"count": 0, "objects": []}
+        objs = [o.to_dict() for o in sm.objects.values()]
+        return {"count": len(objs), "objects": objs}
+
     @app.websocket("/ws/live")
     async def ws_live(websocket: WebSocket) -> None:
         await websocket.accept()

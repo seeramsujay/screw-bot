@@ -17,6 +17,8 @@ static constexpr float TRACK_WIDTH_M = 0.200f;
 static constexpr float WHEEL_RADIUS_M = 0.030f;
 static constexpr float TICKS_PER_REV = 700.0f;
 
+void motor_stop_all();
+
 static volatile int32_t s_enc_l = 0;
 static volatile int32_t s_enc_r = 0;
 static int32_t s_prev_l = 0;

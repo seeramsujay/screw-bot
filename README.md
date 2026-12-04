@@ -10,6 +10,28 @@ An ultra-low-profile (`<= 98 mm` height) autonomous garage floor-sweeping rover 
 - **Two-Layer PWH Coverage Planning:** Separates vehicle tire footprints (`O_hard`) from sweepable undercarriage space (`O_under`) and plans longitudinal under-car boustrophedon passes.
 - **Spatial Provenance Engine:** Microsecond LAN clock sync + per-bin mechanical transit-lag back-projection (`t_pickup = t_drop - dt_mech[bin_id]`) + SQLite persistence + interactive Leaflet.js floor dashboard.
 
+## Object Pickup (Rotating ToF + Semantic Mapping Engine + DUM-E)
+
+The rover finds objects on the floor, records them in a [Semantic Mapping Engine](https://github.com/seeramsujay/Semantic-Mapping-Engine) map, and picks each one up with whichever tool fits:
+
+- **Find:** a rotating multizone ToF head (VL53L5CX 4×4 @ 60 Hz, ±135° at 180°/s, front bumper, 12° down) finds anything about 12 mm and taller. The FPV camera + YOLO finds fasteners that are too small for the ToF.
+- **Map:** every sighting becomes a `SemanticObject` (position, size class, label, pick status) in a `SemanticMap`, merged across sweeps, with ghost expiry and JSON/SQLite persistence.
+- **Pick:** small objects get a magnetic drum pass, confirmed by the piezo bin-drop pulse. If the drum misses, the object is marked non-ferrous and handed to the **DUM-E arm** (`dum-eevee`, RGC/1 over `ws://…:8765`). Large or tall objects go straight to the arm. The arm pick is verified by a ToF re-sweep and retried up to 3 times. With no arm connected, big objects stay mapped as obstacles and are driven around.
+
+```bash
+# simulator (simulated arm); prints what was picked and how, writes the semantic map
+python -m dock_server.mission.run_pickup --sim -v
+python -m dock_server.mission.run_pickup --sim --no-arm
+
+# Gazebo Sim 8 (Harmonic): same mission, physics + rendered ToF; Docker, no local Gazebo needed
+sim_gz/docker/run.sh                 # add --gui to watch, --no-arm for drum only
+
+# real rover + real DUM-E executor (start robot/server.py on the arm's Pi first)
+python -m dock_server.mission.run_pickup --rover --arm ws://dume.local:8765
+```
+
+Gazebo details (what is physics vs. emulated, topics, native install) are in [`sim_gz/README.md`](sim_gz/README.md). The FastAPI server exposes the same flow at `POST /api/pickup/sim_run` and `GET /api/semantic/objects`. For wiring, calibration and limitations, see [`hardware/schematics/tof_head_and_arm.md`](hardware/schematics/tof_head_and_arm.md).
+
 ## Repository Layout
 
 ```text
@@ -37,7 +59,7 @@ screw-bot/
 
 ```bash
 cd dock_server
-pip install -r requirements.txt
+pip install -r requirements.txt   # also installs ../../Semantic-Mapping-Engine core (editable)
 uvicorn dock_server.api.server:app --host 0.0.0.0 --port 8000 --reload
 ```
 

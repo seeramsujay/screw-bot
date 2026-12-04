@@ -1,0 +1,278 @@
+"""Rotating time-of-flight head: frames -> world-frame points -> floor-object clusters.
+
+Hardware model: a multizone ToF (default VL53L5CX, 4x4 zones at 60 Hz, 45 deg
+square field of view) on an N20 gearmotor + AS5600 encoder stage that sweeps
++/-135 deg at 180 deg/s at the front of the chassis, pitched down by `tilt_deg`. Every zone is a beam with its own azimuth
+and depression. The depressed rows hit flat floor at known ranges, so anything
+standing on the floor pulls those returns in and shows up as a hit with height
+z > 0. A frame covers a band of floor from ~0.1 m to ~0.9 m ahead of the head,
+not a thin ring. That band is what lets the sweep find short objects while the
+rover is moving. A single-zone sensor (VL53L1X) is `zone_grid=1`.
+
+Why the front: the rover is <= 98 mm tall, so a head on the top deck cannot look
+down past the deck edge. The chassis blocks the rear quadrant, hence +/-135 deg.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from functools import cached_property
+import math
+from typing import List, Optional, Tuple
+
+import numpy as np
+
+from dock_server.comms.udp_protocol import ToFFramePacket
+
+Pose = Tuple[float, float, float]  # x_m, y_m, theta_rad (world)
+
+
+@dataclass(frozen=True)
+class ToFGeometry:
+    mount_x_m: float = 0.150      # head axis, rover frame (front bumper, ahead of the drum)
+    mount_y_m: float = 0.0
+    mount_height_m: float = 0.070
+    tilt_deg: float = 12.0        # optical-axis depression below horizontal
+    zone_grid: int = 4            # 4 -> 4x4 zones, 8 -> 8x8, 1 -> single-zone sensor
+    fov_deg: float = 45.0         # square field of view of the whole zone array
+    flip_rows: bool = False       # set during calibration so row 0 is the top of the view
+    flip_cols: bool = False       # ... and col 0 is the left (+y) edge
+    sweep_limit_deg: float = 135.0
+    body_half_length_m: float = 0.14  # chassis footprint: returns from inside it are self-hits
+    body_half_width_m: float = 0.12
+    floor_tol_m: float = 0.008    # hits lower than this are floor
+    min_range_m: float = 0.03
+    max_range_m: float = 2.0
+
+    @property
+    def tilt_rad(self) -> float:
+        return math.radians(self.tilt_deg)
+
+    @property
+    def sweep_span_deg(self) -> float:
+        return 2.0 * self.sweep_limit_deg
+
+    @cached_property
+    def zone_beams(self) -> Tuple[Tuple[float, float], ...]:
+        """(azimuth offset, depression) in radians for every zone index, row-major.
+
+        Each zone is a ray at elevation v / azimuth h in the sensor frame
+        (row 0 = top, col 0 = left), and the sensor is pitched down by `tilt_deg`.
+        The exact 3-D direction is used, so an off-centre zone dips slightly
+        less than tilt + v. This matches Gazebo's gpu_lidar ray layout.
+        """
+        g = self.zone_grid
+        pitch = math.radians(self.fov_deg / g) if g > 1 else 0.0
+        ct, st = math.cos(self.tilt_rad), math.sin(self.tilt_rad)
+        beams = []
+        for idx in range(g * g):
+            r, c = divmod(idx, g)
+            if self.flip_rows:
+                r = g - 1 - r
+            if self.flip_cols:
+                c = g - 1 - c
+            v = ((g - 1) / 2.0 - r) * pitch      # elevation, + up
+            h = ((g - 1) / 2.0 - c) * pitch      # azimuth, + left
+            x, y, z = math.cos(v) * math.cos(h), math.cos(v) * math.sin(h), math.sin(v)
+            xp, zp = x * ct + z * st, -x * st + z * ct   # pitch down by tilt about +y
+            beams.append((math.atan2(y, xp), math.atan2(-zp, math.hypot(xp, y))))
+        return tuple(beams)
+
+    def body_contains(self, rx: float, ry: float, margin: float = 0.02) -> bool:
+        """True if a rover-frame point lies on the rover itself (self-hits from the head)."""
+        return abs(rx) <= self.body_half_length_m + margin and abs(ry) <= self.body_half_width_m + margin
+
+    def floor_band_m(self) -> Tuple[float, float]:
+        """Horizontal (near, far) distance from the head where beams meet flat floor."""
+        dists = [self.mount_height_m / math.tan(d) for _, d in self.zone_beams if d > math.radians(0.5)]
+        dists = [d for d in dists if d * 1.0 <= self.max_range_m]
+        return (min(dists), max(dists)) if dists else (float("inf"), float("inf"))
+
+    def look_distance_m(self, min_object_height_m: float = 0.015) -> float:
+        """Horizontal distance from the head where an object this short registers in every zone of a row.
+
+        A beam with depression d hits an object of height H at distance s as an
+        *object* return (floor_tol <= z <= H) when
+        (h - H)/tan d <= s <= (h - floor_tol)/tan d. Intersect that window over
+        all columns of a row, take the farthest row whose window is non-empty,
+        and park objects at its middle for a re-look.
+        """
+        g = self.zone_grid
+        h, H, tol = self.mount_height_m, min_object_height_m, self.floor_tol_m
+        best = None
+        for r in range(g):
+            deps = [d for _, d in self.zone_beams[r * g:(r + 1) * g]]
+            if min(deps) <= math.radians(0.5):
+                continue
+            lo = max((h - H) / math.tan(d) for d in deps)
+            hi = min((h - tol) / math.tan(d) for d in deps)
+            if hi / math.cos(min(deps)) > self.max_range_m or lo >= hi:
+                continue
+            mid = 0.5 * (lo + hi)
+            if best is None or mid > best:
+                best = mid
+        return best if best is not None else 0.3
+
+    def beam_to_rover(self, head_rad: float, dist_m: float, az_off: float = 0.0, depression: Optional[float] = None
+                      ) -> Tuple[float, float, float]:
+        """Return (x, y, z) of a beam hit in the rover frame (z above floor)."""
+        dep = self.tilt_rad if depression is None else depression
+        horiz = dist_m * math.cos(dep)
+        a = head_rad + az_off
+        return (
+            self.mount_x_m + horiz * math.cos(a),
+            self.mount_y_m + horiz * math.sin(a),
+            self.mount_height_m - dist_m * math.sin(dep),
+        )
+
+
+@dataclass(frozen=True)
+class ToFHit:
+    t_s: float
+    x_m: float   # world
+    y_m: float
+    z_m: float   # above floor
+    is_object: bool
+    sx_m: float = 0.0  # sensor (head axis) world position when the frame was taken
+    sy_m: float = 0.0
+
+
+@dataclass
+class ObjectCluster:
+    x_m: float
+    y_m: float
+    height_m: float      # tallest hit seen (a lower bound for things taller than the head)
+    extent_m: float      # footprint diameter estimate
+    n_hits: int
+    t_s: float
+
+    @property
+    def size_class(self) -> str:
+        return size_class(self.height_m, self.extent_m)
+
+
+def size_class(height_m: float, extent_m: float) -> str:
+    """Coarse physical class from what a ToF sweep can measure."""
+    if height_m >= 0.060:
+        return "tall"
+    if extent_m > 0.060 or height_m >= 0.030:
+        return "large"
+    return "small"
+
+
+class ToFScanProcessor:
+    """Turns ToF frames plus rover pose into object clusters, one sweep at a time."""
+
+    def __init__(self, geometry: Optional[ToFGeometry] = None, cluster_eps_m: float = 0.045, min_hits: int = 2) -> None:
+        self.geom = geometry or ToFGeometry()
+        self.cluster_eps_m = cluster_eps_m
+        self.min_hits = min_hits
+        self.hits: List[ToFHit] = []
+        self._swept_deg = 0.0
+        self._last_angle: Optional[float] = None
+
+    # -- ingestion -----------------------------------------------------------
+    def add_frame(self, frame: ToFFramePacket, t_s: float, pose: Pose) -> List[ToFHit]:
+        """Add one frame taken while the rover was at `pose` (the pose at t_s)."""
+        head = frame.angle_rad
+        self._track_sweep(head)
+        g = self.geom
+        beams = g.zone_beams
+        if len(frame.zones_mm) != len(beams):
+            raise ValueError(f"frame has {len(frame.zones_mm)} zones, geometry expects {len(beams)}")
+        px, py, th = pose
+        c, s = math.cos(th), math.sin(th)
+        sx = px + c * g.mount_x_m - s * g.mount_y_m
+        sy = py + s * g.mount_x_m + c * g.mount_y_m
+        out = []
+        for (az, dep), mm in zip(beams, frame.zones_mm):
+            d = mm * 1e-3
+            if mm == 0 or d < g.min_range_m or d > g.max_range_m:
+                continue
+            rx, ry, z = g.beam_to_rover(head, d, az, dep)
+            if z < -0.02:  # below floor: multipath / glare
+                continue
+            if g.body_contains(rx, ry):  # the head looking back at its own chassis
+                continue
+            hit = ToFHit(t_s, px + c * rx - s * ry, py + s * rx + c * ry, z, z >= g.floor_tol_m, sx, sy)
+            self.hits.append(hit)
+            out.append(hit)
+        return out
+
+    def _track_sweep(self, angle_rad: float) -> None:
+        if self._last_angle is not None:
+            d = math.atan2(math.sin(angle_rad - self._last_angle), math.cos(angle_rad - self._last_angle))
+            self._swept_deg += abs(math.degrees(d))
+        self._last_angle = angle_rad
+
+    @property
+    def swept_deg(self) -> float:
+        """Head travel since the last `reset()`."""
+        return self._swept_deg
+
+    @property
+    def sweep_complete(self) -> bool:
+        return self._swept_deg >= self.geom.sweep_span_deg
+
+    def reset(self) -> None:
+        self.hits.clear()
+        self._swept_deg = 0.0
+
+    # -- clustering ----------------------------------------------------------
+    def clusters(self) -> List[ObjectCluster]:
+        obj = [h for h in self.hits if h.is_object]
+        if len(obj) < self.min_hits:
+            return []
+        pts = np.array([[h.x_m, h.y_m] for h in obj])
+        labels = _connected_components(pts, self.cluster_eps_m)
+        out: List[ObjectCluster] = []
+        for lab in range(labels.max() + 1):
+            idx = np.where(labels == lab)[0]
+            if len(idx) < self.min_hits:
+                continue
+            members = [obj[i] for i in idx]
+            p = pts[idx]
+            centroid = p.mean(axis=0)
+            extent = float(np.max(np.linalg.norm(p - centroid, axis=1)) * 2.0) if len(idx) > 1 else 0.0
+            # A ToF only sees the near face. For a round-ish object of radius R the
+            # visible half-arc centroid sits 2R/pi in front of the true centre, so
+            # push it away from the sensor (keeps views from different sides consistent).
+            sensor = np.array([np.mean([m.sx_m for m in members]), np.mean([m.sy_m for m in members])])
+            ray = centroid - sensor
+            norm = float(np.linalg.norm(ray))
+            centre = centroid + (ray / norm) * (2.0 / math.pi) * (extent / 2.0) if norm > 1e-6 else centroid
+            out.append(
+                ObjectCluster(
+                    x_m=float(centre[0]),
+                    y_m=float(centre[1]),
+                    height_m=max(m.z_m for m in members),
+                    extent_m=extent,
+                    n_hits=len(idx),
+                    t_s=max(m.t_s for m in members),
+                )
+            )
+        return out
+
+
+def _connected_components(pts: np.ndarray, eps: float) -> np.ndarray:
+    """Single-linkage labels for 2-D points (union-find over a KD-tree pair list)."""
+    from scipy.spatial import cKDTree
+
+    n = len(pts)
+    parent = list(range(n))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for a, b in cKDTree(pts).query_pairs(eps):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[ra] = rb
+    roots: dict = {}
+    labels = np.empty(n, dtype=int)
+    for i in range(n):
+        labels[i] = roots.setdefault(find(i), len(roots))
+    return labels

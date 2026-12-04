@@ -9,6 +9,9 @@ shapely>=2.0.0
 websockets>=12.0
 httpx>=0.27.0
 pytest>=8.0.0
+# Semantic Mapping Engine core (object map, persistence, queries). Path is relative to
+# the directory pip runs in (dock_server/); or: pip install "git+https://github.com/seeramsujay/Semantic-Mapping-Engine.git#subdirectory=packages/semantic_mapping_core"
+-e ../../Semantic-Mapping-Engine/packages/semantic_mapping_core
 # Optional ML / Fiducial / Coverage backends (graceful fallback if absent)
 pupil-apriltags>=1.0.4
 ultralytics>=8.3.0

@@ -13,6 +13,7 @@ HDR_BIN_DROP = 0xCC33
 HDR_BIN_ACK = 0x33CC
 HDR_CLK_PING = 0xA55A
 HDR_CLK_PONG = 0x5AA5
+HDR_TOF = 0x7EF0
 
 # Struct formats (little-endian)
 FMT_TELEMETRY = "<HIQii ffBB".replace(" ", "")  # 32 bytes
@@ -21,6 +22,7 @@ FMT_BIN_DROP = "<HIQBHHB"                        # 20 bytes
 FMT_BIN_ACK = "<HI"                              # 6 bytes
 FMT_CLK_PING = "<HIQ"                            # 14 bytes (hdr, seq, t1_us)
 FMT_CLK_PONG = "<HIQQQ"                          # 30 bytes (hdr, seq, t1, t2, t3)
+FMT_TOF_HEAD = "<HIQhB"                          # 17 bytes + n_zones * 2 + crc8
 FMT_FPV_CHUNK = "<HBB"                           # 4 bytes (frame_id, chunk_idx, total_chunks)
 
 FLAG_BUMPER = 0x01
@@ -150,6 +152,50 @@ class BinDropPacket:
         if hdr != HDR_BIN_DROP:
             return None
         return cls(eid, ts, bid, peak, noise)
+
+
+TOF_MAX_ZONES = 64
+
+
+@dataclass(frozen=True)
+class ToFFramePacket:
+    """One frame from the rotating ToF head (single-zone or multizone sensor).
+
+    angle_cdeg: head angle relative to rover forward, centi-degrees, CCW positive,
+    sampled at the middle of the integration window.
+    zones_mm: ranges in sensor zone order (row-major, row 0 = top of the field of
+    view after the dock-side flip settings); 0 means "no valid target".
+    Wire: <H hdr, I seq, Q t_us, h angle_cdeg, B n_zones, n*H dist_mm, B crc8>.
+    """
+
+    seq: int
+    rover_timestamp_us: int
+    angle_cdeg: int
+    zones_mm: Tuple[int, ...]
+
+    @property
+    def angle_rad(self) -> float:
+        return self.angle_cdeg * 0.01 * 3.141592653589793 / 180.0
+
+    def pack(self) -> bytes:
+        n = len(self.zones_mm)
+        if not 1 <= n <= TOF_MAX_ZONES:
+            raise ValueError("1..64 zones")
+        body = struct.pack(f"<HIQhB{n}H", HDR_TOF, self.seq, self.rover_timestamp_us, self.angle_cdeg, n,
+                           *(max(0, min(65535, int(z))) for z in self.zones_mm))
+        return body + bytes([crc8_maxim(body)])
+
+    @classmethod
+    def unpack(cls, raw: bytes) -> Optional["ToFFramePacket"]:
+        if len(raw) < 20:
+            return None
+        hdr, seq, ts, ang, n = struct.unpack_from(FMT_TOF_HEAD, raw)
+        if hdr != HDR_TOF or not 1 <= n <= TOF_MAX_ZONES or len(raw) != 17 + 2 * n + 1:
+            return None
+        if crc8_maxim(raw[:-1]) != raw[-1]:
+            return None
+        zones = struct.unpack_from(f"<{n}H", raw, 17)
+        return cls(seq, ts, ang, tuple(zones))
 
 
 def pack_bin_ack(event_id: int) -> bytes:

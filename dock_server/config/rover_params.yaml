@@ -39,6 +39,7 @@ network:
   bin_drop_port: 5007
   fpv_port: 5008
   clock_sync_port: 5009
+  tof_port: 5010
   rover_ip: "192.168.1.50"
   watchdog_ms: 500
 
@@ -47,3 +48,41 @@ planning:
   cruise_speed_ms: 0.25
   obstacle_inflation_m: 0.18
   bumper_hole_size_m: 0.25
+
+# Rotating multizone ToF head (VL53L5CX 4x4 @ 60 Hz on N20 + AS5600, front bumper).
+# See hardware/schematics/tof_head_and_arm.md. Keys map 1:1 to perception.tof_scanner.ToFGeometry.
+tof:
+  mount_x_m: 0.150        # head axis ahead of the rover centre (ahead of the drum)
+  mount_y_m: 0.0
+  mount_height_m: 0.070   # optical centre above the floor
+  tilt_deg: 12.0          # optical-axis depression; floor band ~0.13-0.62 m ahead of the head
+  zone_grid: 4            # 4 = 4x4 zones, 8 = 8x8 (15 Hz), 1 = single-zone VL53L1X
+  fov_deg: 45.0
+  flip_rows: false        # set during calibration (see doc) so row 0 is the top of the view
+  flip_cols: false
+  sweep_limit_deg: 135.0  # chassis blocks the rear quadrant
+  floor_tol_m: 0.008
+  max_range_m: 2.0
+
+# Object pickup mission (mission.pickup_mission.PickupConfig).
+pickup:
+  drum_pwm: 200
+  sweep_drum_pwm: 200     # drum stays on while exploring: fasteners get swept up opportunistically
+  pass_speed_ms: 0.10
+  explore_speed_ms: 0.12
+  explore_spacing_m: 0.45
+  fpv_look_m: 0.28
+  rescan_every_m: 0.8
+  state_timeout_s: 40.0
+
+# DUM-E (dum-eevee) arm: RGC/1 executor on its Raspberry Pi, ws://<pi>:8765.
+# Taught locations are rover-frame floor points that DUM-E's poses.yaml
+# (table_front / table_left / table_right) must be re-taught to reach.
+arm:
+  url: "ws://dume.local:8765"
+  pick_location: front
+  stow_location: right    # on-board tray; ToF hits there are ignored
+  taught_locations_m:
+    front: {x: 0.20, y: 0.00}
+    left:  {x: 0.10, y: 0.18}
+    right: {x: 0.10, y: -0.18}

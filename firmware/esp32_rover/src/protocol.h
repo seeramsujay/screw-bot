@@ -7,6 +7,8 @@ static constexpr uint16_t HDR_BIN_DROP  = 0xCC33;
 static constexpr uint16_t HDR_BIN_ACK   = 0x33CC;
 static constexpr uint16_t HDR_CLK_PING  = 0xA55A;
 static constexpr uint16_t HDR_CLK_PONG  = 0x5AA5;
+static constexpr uint16_t HDR_TOF       = 0x7EF0;
+static constexpr uint8_t  TOF_MAX_ZONES = 64;
 
 static constexpr uint8_t FLAG_BUMPER     = 0x01;
 static constexpr uint8_t FLAG_DRUM_STALL = 0x02;
@@ -60,6 +62,16 @@ struct ClockPongPacket {
     uint64_t t1_dock_us;
     uint64_t t2_esp_rx_us;
     uint64_t t3_esp_tx_us;
+};
+
+// Rotating ToF head frame. Variable length on the wire:
+// header fields, then n_zones x uint16 dist_mm (0 = no valid target), then crc8.
+struct ToFFrameHeader {
+    uint16_t header;
+    uint32_t seq;
+    uint64_t rover_timestamp_us;  // middle of the integration window
+    int16_t  angle_cdeg;          // head angle vs rover forward, CCW +
+    uint8_t  n_zones;
 };
 
 struct FpvChunkHeader {
