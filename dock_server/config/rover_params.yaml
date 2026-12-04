@@ -70,7 +70,7 @@ pickup:
   sweep_drum_pwm: 200     # drum stays on while exploring: fasteners get swept up opportunistically
   pass_speed_ms: 0.10
   explore_speed_ms: 0.12
-  explore_spacing_m: 0.45
+  explore_spacing_m: 0.22   # <= FPV strip width (0.26 m); wider rows leave fasteners unseen
   fpv_look_m: 0.28
   rescan_every_m: 0.8
   state_timeout_s: 40.0
@@ -83,6 +83,6 @@ arm:
   pick_location: front
   stow_location: right    # on-board tray; ToF hits there are ignored
   taught_locations_m:
-    front: {x: 0.20, y: 0.00}
+    front: {x: 0.24, y: 0.00}   # must clear the ToF head (0.175) + widest grippable object (0.045) + margin
     left:  {x: 0.10, y: 0.18}
     right: {x: 0.10, y: -0.18}

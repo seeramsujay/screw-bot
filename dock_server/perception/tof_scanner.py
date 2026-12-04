@@ -18,7 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import cached_property
 import math
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 import numpy as np
 
@@ -41,6 +41,7 @@ class ToFGeometry:
     body_half_length_m: float = 0.14  # chassis footprint: returns from inside it are self-hits
     body_half_width_m: float = 0.12
     floor_tol_m: float = 0.008    # hits lower than this are floor
+    max_hit_z_m: float = 0.14     # hits higher than this are overhead (car underbody, bench top): ignored
     min_range_m: float = 0.03
     max_range_m: float = 2.0
 
@@ -113,6 +114,22 @@ class ToFGeometry:
                 best = mid
         return best if best is not None else 0.3
 
+    def floor_ring_m(self) -> float:
+        """Horizontal distance from the head where the shallowest floor-hitting row meets the floor
+        (inner columns). Floor returns there are positive evidence that a spot is empty."""
+        g = self.zone_grid
+        best = None
+        for r in range(g):
+            deps = [d for _, d in self.zone_beams[r * g:(r + 1) * g]]
+            if min(deps) <= math.radians(0.5):
+                continue
+            s = min(self.mount_height_m / math.tan(d) for d in deps)
+            if s / math.cos(max(deps)) > self.max_range_m:
+                continue
+            if best is None or s > best:
+                best = s
+        return best if best is not None else 0.3
+
     def beam_to_rover(self, head_rad: float, dist_m: float, az_off: float = 0.0, depression: Optional[float] = None
                       ) -> Tuple[float, float, float]:
         """Return (x, y, z) of a beam hit in the rover frame (z above floor)."""
@@ -135,6 +152,9 @@ class ToFHit:
     is_object: bool
     sx_m: float = 0.0  # sensor (head axis) world position when the frame was taken
     sy_m: float = 0.0
+    fx_m: float = math.nan   # where this beam meets flat floor (world), NaN if it never does in range
+    fy_m: float = math.nan
+    deficit_m: float = math.nan  # expected floor slant range - measured range (> 0: something in the way)
 
 
 @dataclass
@@ -168,6 +188,8 @@ class ToFScanProcessor:
         self.cluster_eps_m = cluster_eps_m
         self.min_hits = min_hits
         self.hits: List[ToFHit] = []
+        # ignore_fn(x, y, z) -> True for returns from known static structure (walls, furniture, tyres)
+        self.ignore_fn: Optional[Callable[[float, float, float], bool]] = None
         self._swept_deg = 0.0
         self._last_angle: Optional[float] = None
 
@@ -194,7 +216,19 @@ class ToFScanProcessor:
                 continue
             if g.body_contains(rx, ry):  # the head looking back at its own chassis
                 continue
-            hit = ToFHit(t_s, px + c * rx - s * ry, py + s * rx + c * ry, z, z >= g.floor_tol_m, sx, sy)
+            if z > g.max_hit_z_m:        # overhead structure, never a floor object
+                continue
+            wx, wy = px + c * rx - s * ry, py + s * rx + c * ry
+            if self.ignore_fn is not None and self.ignore_fn(wx, wy, z):
+                continue
+            fx = fy = deficit = math.nan
+            if dep > math.radians(0.5):
+                d_floor = g.mount_height_m / math.sin(dep)
+                if d_floor <= g.max_range_m:
+                    frx, fry, _ = g.beam_to_rover(head, d_floor, az, dep)
+                    fx, fy = px + c * frx - s * fry, py + s * frx + c * fry
+                    deficit = d_floor - d
+            hit = ToFHit(t_s, wx, wy, z, z >= g.floor_tol_m, sx, sy, fx, fy, deficit)
             self.hits.append(hit)
             out.append(hit)
         return out

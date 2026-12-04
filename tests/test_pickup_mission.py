@@ -238,6 +238,9 @@ def test_api_pickup_sim_endpoint(tmp_path):
     client = TestClient(create_app(db_path=tmp_path / "p.db"))
     r = client.post("/api/pickup/sim_run", params={"seed": 0, "arm": True})
     assert r.status_code == 200 and r.json()["state"] == "DONE"
+    assert all(g["picked_by"] for g in r.json()["ground_truth"]), r.json()["ground_truth"]
     objs = client.get("/api/semantic/objects").json()
-    assert objs["count"] >= 6
+    # fasteners the drum sweeps up before they are mapped never become map objects, so the map can
+    # hold fewer than 6; what must hold is that nothing mapped is left pending
+    assert objs["count"] >= 3
     assert all(o["attributes"]["status"] == "picked" for o in objs["objects"])

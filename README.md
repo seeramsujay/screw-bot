@@ -30,6 +30,8 @@ sim_gz/docker/run.sh                 # add --gui to watch, --no-arm for drum onl
 python -m dock_server.mission.run_pickup --rover --arm ws://dume.local:8765
 ```
 
+**Testing in a full garage.** `dock_server/sim/scenarios.py` builds a 6 × 4 m bay with walls, a parked sedan (tyres block the rover, the body clears it, and CCTV is blind underneath), a workbench, a tool chest, a shelf, and 20–57 objects. Every object carries the outcome a correct robot should reach, worked out from geometry. `python -m dock_server.sim.evaluate --difficulty open,full,hard --seeds 0-7 --jobs 16` scores recall, tool choice, false pick claims, map ghosts and collisions against that ground truth. Add `--backend gz` to run the same scenarios in Gazebo. Results and known gaps are in [`docs/08_pickup_test_report.md`](docs/08_pickup_test_report.md).
+
 Gazebo details (what is physics vs. emulated, topics, native install) are in [`sim_gz/README.md`](sim_gz/README.md). The FastAPI server exposes the same flow at `POST /api/pickup/sim_run` and `GET /api/semantic/objects`. For wiring, calibration and limitations, see [`hardware/schematics/tof_head_and_arm.md`](hardware/schematics/tof_head_and_arm.md).
 
 ## Repository Layout

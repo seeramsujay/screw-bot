@@ -51,6 +51,7 @@ class FloorSemanticMap:
         max_misses: int = 2,
         max_attempts: int = 3,
         drum_max_extent_m: float = 0.060,
+        arm_max_extent_m: float = 0.11,
         room_id: str = "garage",
     ) -> None:
         self.map = semantic_map or SemanticMap(map_id="screw_bot_floor", name="Garage floor objects")
@@ -59,6 +60,7 @@ class FloorSemanticMap:
         self.max_misses = max_misses
         self.max_attempts = max_attempts
         self.drum_max_extent_m = drum_max_extent_m
+        self.arm_max_extent_m = arm_max_extent_m
         self.room_id = room_id
         self._next_id = 1
 
@@ -69,6 +71,8 @@ class FloorSemanticMap:
         visible: Callable[[float, float], bool],
         now_s: Optional[float] = None,
         stationary: bool = True,
+        allow_new: bool = True,
+        protect: Iterable[int] = (),
     ) -> List[int]:
         """Merge one full ToF revolution.
 
@@ -80,11 +84,14 @@ class FloorSemanticMap:
         now = time.time() if now_s is None else now_s
         seen: set[int] = set()
         for c in clusters:
-            seen.add(self._merge(c, now, "tof"))
+            oid = self._merge(c, now, "tof", allow_new)
+            if oid is not None:
+                seen.add(oid)
         if not stationary:
             return sorted(seen)
+        protect = set(protect)
         for obj in list(self.map.objects.values()):
-            if obj.id in seen or obj.attributes.get("status") != PENDING:
+            if obj.id in seen or obj.id in protect or obj.attributes.get("status") != PENDING:
                 continue
             if obj.attributes.get("source") != "tof" or obj.attributes.get("size_class") == "small":
                 continue
@@ -105,15 +112,22 @@ class FloorSemanticMap:
             ids.append(oid)
         return ids
 
-    def _merge(self, c: ObjectCluster, now: float, source: str = "tof") -> int:
+    def _merge(self, c: ObjectCluster, now: float, source: str = "tof", allow_new: bool = True) -> Optional[int]:
         # Gate grows with object size: a bottle seen from two sides must stay one object.
         search = self.assoc_radius_m + max(c.extent_m, 0.12) / 2.0
-        match = [
+        near = [
             (o, d)
             for o, d in self.map.find_within_radius(Vector3D(c.x_m, c.y_m, 0.0), search)
-            if o.attributes.get("kind") == "floor_object" and o.attributes.get("status") == PENDING
+            if o.attributes.get("kind") == "floor_object"
             and d <= self.assoc_radius_m + 0.5 * max(c.extent_m, float(o.attributes.get("extent_m", 0.0)))
         ]
+        # A sighting at an object we already gave up on is that object, not a new one
+        # (otherwise every frame re-creates it and the mission retries forever).
+        for o, _ in near:
+            if o.attributes.get("status") == FAILED:
+                o.last_updated = now
+                return o.id
+        match = [(o, d) for o, d in near if o.attributes.get("status") == PENDING]
         if match:
             obj = match[0][0]
             n = int(obj.attributes.get("n_obs", 1))
@@ -134,6 +148,8 @@ class FloorSemanticMap:
             self._sync_bbox(obj)
             return obj.id
 
+        if not allow_new:
+            return None
         oid = self._next_id
         self._next_id += 1
         size_class = c.size_class
@@ -197,6 +213,10 @@ class FloorSemanticMap:
         )
         if drum_ok:
             return METHOD_DRUM
+        if a.get("unreachable"):
+            return None
+        if float(a["extent_m"]) > self.arm_max_extent_m:
+            return None   # wider than the gripper opening: leave it, keep it as an obstacle
         return METHOD_ARM if arm_available else None
 
     def is_confirmed(self, obj: SemanticObject) -> bool:
@@ -230,6 +250,19 @@ class FloorSemanticMap:
                 best = (key, tgt)
         return best[1] if best else None
 
+    def mark_drum_unreachable(self, object_id: int) -> None:
+        """The drum cannot be brought over it (e.g. against a wall): let the arm try. Material unknown."""
+        obj = self.map.get_object(object_id)
+        if obj:
+            obj.attributes["drum_failed"] = True
+            obj.attributes["drum_unreachable"] = True
+
+    def mark_unreachable(self, object_id: int, reason: str) -> None:
+        """No collision-free pose puts the tool over it: stop trying, keep it on the map."""
+        obj = self.map.get_object(object_id)
+        if obj:
+            obj.attributes.update(status=FAILED, unreachable=True, fail_reason=reason)
+
     def mark_inspect_miss(self, object_id: int) -> None:
         """A re-look found nothing: count it, and drop the sighting after two misses."""
         obj = self.map.get_object(object_id)
@@ -239,10 +272,12 @@ class FloorSemanticMap:
         if obj.attributes["inspect_misses"] >= 2:
             self.map.remove_object(object_id)
 
-    def obstacles(self) -> List[Tuple[float, float, float]]:
+    def obstacles(self, exclude_id: Optional[int] = None) -> List[Tuple[float, float, float]]:
         """(x, y, radius) of mapped things the base must not drive into."""
         out = []
         for o in self.map.find_objects():
+            if o.id == exclude_id:
+                continue
             a = o.attributes
             if a.get("kind") == "floor_object" and a.get("status") != PICKED and a.get("size_class") in ("large", "tall"):
                 out.append((o.pose.position.x, o.pose.position.y, max(0.03, float(a.get("extent_m", 0.0)) / 2)))

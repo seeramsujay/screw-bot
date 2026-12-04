@@ -17,6 +17,9 @@ from typing import Deque, List, Optional, Tuple
 from dock_server.comms.udp_protocol import ToFFramePacket
 from dock_server.manipulation.dume_client import ArmResult, pick_program
 from dock_server.perception.tof_scanner import ToFGeometry
+from dock_server.planning.geometry import StaticBox, footprint, ray_box, rect_hits_box
+
+import numpy as np
 
 Pose = Tuple[float, float, float]
 
@@ -30,6 +33,7 @@ class SimObject:
     ferrous: bool
     label: str = "object"       # what the FPV detector would call it ("Bolt", ...)
     picked_by: Optional[str] = None
+    picked_at: Optional[float] = None
 
     @property
     def on_floor(self) -> bool:
@@ -52,12 +56,16 @@ class PickupWorld:
     drum_lever_arm_m: float = 0.115
     drum_half_width_m: float = 0.07
     drum_capture_depth_m: float = 0.03
-    bin_lag_s: float = 0.78
+    bin_lag_s: dict = field(default_factory=lambda: {1: 0.65, 2: 0.78, 3: 0.92})   # drum -> piezo, per bin
     rover_radius_m: float = 0.15
-    arm_taught: dict = field(default_factory=lambda: {"front": (0.20, 0.0), "left": (0.10, 0.18), "right": (0.10, -0.18)})
+    arm_taught: dict = field(default_factory=lambda: {"front": (0.24, 0.0), "left": (0.10, 0.18), "right": (0.10, -0.18)})
     arm_grasp_tol_m: float = 0.035
     arm_max_radius_m: float = 0.045     # gripper opening
     pose_error_m: float = 0.0          # 1-sigma of a slowly wandering localisation error (EKF stand-in)
+    boxes: List[StaticBox] = field(default_factory=list)          # walls, furniture, tyres, car body
+    occlusion_zones: List[Tuple[float, float, float, float]] = field(default_factory=list)  # CCTV-blind areas
+    occluded_pose_error_m: float = 0.04  # EKF drift bound while CCTV cannot see the rover (Phase 2 gate: 80 mm)
+    odom_drift_per_m: float = 0.03       # dead-reckoning random walk, metres per sqrt(metre) driven
     seed: int = 7
 
     def __post_init__(self) -> None:
@@ -74,6 +82,27 @@ class PickupWorld:
         self._seq = 0
         self._bumper = False
         self._pose_err = [0.0, 0.0]
+        self.bumps = 0
+        self.stalls = 0      # control ticks spent blocked without a bumper press
+        self._cache_objects()
+
+    @classmethod
+    def from_scenario(cls, sc, **kw) -> "PickupWorld":
+        return cls(objects=sc.objects, pose=list(sc.rover_pose), boxes=list(sc.boxes),
+                   occlusion_zones=list(sc.occlusion_zones), **kw)
+
+    def _cache_objects(self) -> None:
+        self._ox = np.array([o.x for o in self.objects], dtype=float)
+        self._oy = np.array([o.y for o in self.objects], dtype=float)
+        self._or = np.array([o.radius for o in self.objects], dtype=float)
+        self._oh = np.array([o.height for o in self.objects], dtype=float)
+
+    def _floor_mask(self) -> np.ndarray:
+        return np.array([o.on_floor for o in self.objects], dtype=bool)
+
+    def occluded(self) -> bool:
+        x, y = self.pose[0], self.pose[1]
+        return any(x0 <= x <= x1 and y0 <= y <= y1 for x0, y0, x1, y1 in self.occlusion_zones)
 
     # -- RoverIO -------------------------------------------------------------
     def now(self) -> float:
@@ -88,6 +117,12 @@ class PickupWorld:
 
     def bumper(self) -> bool:
         return self._bumper
+
+    def pose_sigma(self) -> float:
+        """1-sigma position uncertainty the EKF would report (grows while CCTV is blind)."""
+        if self.occlusion_zones and self.occluded():
+            return 2 * self.occluded_pose_error_m
+        return max(self.pose_error_m, 0.005)
 
     def poll_tof(self):
         q, self._tof_q = self._tof_q, []
@@ -110,9 +145,18 @@ class PickupWorld:
             self.step()
 
     def step(self) -> None:
-        if self.pose_error_m > 0:
-            # first-order Gauss-Markov error, 5 s correlation time
-            a = math.exp(-self.dt / 5.0)
+        if self.occlusion_zones and self.occluded():
+            # CCTV blind: dead reckoning drifts with distance driven (wheel slip ~3 %, the DC-EKF
+            # gate is 80 mm over 2.5 m), not with time - a parked rover does not drift.
+            v, w, _ = self._cmd
+            ds = (abs(v) + 0.05 * abs(w)) * self.dt
+            q = self.odom_drift_per_m * math.sqrt(ds) * 0.25 if ds > 0 else 0.0
+            lim = 2 * self.occluded_pose_error_m
+            self._pose_err = [max(-lim, min(lim, e + self.rng.gauss(0, q))) for e in self._pose_err]
+        elif self.pose_error_m > 0 or any(self._pose_err):
+            # first-order Gauss-Markov error, 5 s correlation (0.5 s right after CCTV re-acquires)
+            tau = 5.0 if max(abs(e) for e in self._pose_err) <= 2.5 * max(self.pose_error_m, 1e-3) else 0.5
+            a = math.exp(-self.dt / tau)
             q = self.pose_error_m * math.sqrt(1 - a * a)
             self._pose_err = [a * e + self.rng.gauss(0, q) for e in self._pose_err]
         self._move()
@@ -133,24 +177,49 @@ class PickupWorld:
         for o in self.objects:
             if o.on_floor and math.hypot(o.x - wx, o.y - wy) <= self.arm_grasp_tol_m and o.radius <= self.arm_max_radius_m:
                 o.picked_by = "arm"
+                o.picked_at = self.t
                 break
         # DUM-E v1 has no grasp sensing: a completed program is "ok" either way.
         return ArmResult(True, "done", 8.5)
 
     # -- internals -------------------------------------------------------------
+    def _collides(self, x: float, y: float, th: float, front_only: bool = False) -> bool:
+        """front_only: test just the bumper strip (front 5 cm of the footprint, incl. the ToF head)."""
+        if front_only:
+            from dock_server.planning.geometry import BODY_HALF_W, HEAD_REACH_X, rect_corners
+            corners = rect_corners(x, y, th, HEAD_REACH_X, -(HEAD_REACH_X - 0.05), BODY_HALF_W)
+        else:
+            corners = footprint(x, y, th)
+        if any(rect_hits_box(corners, b) for b in self.boxes if b.blocks_rover):
+            return True
+        # objects taller than the chassis clearance (30 mm) block the body; approximated as boxes
+        for o in self.objects:
+            if o.on_floor and o.height > 0.03 and abs(o.x - x) < 0.5 and abs(o.y - y) < 0.5:
+                if rect_hits_box(corners, StaticBox("o", o.x - o.radius, o.y - o.radius, o.x + o.radius, o.y + o.radius)):
+                    return True
+        return False
+
     def _move(self) -> None:
         v, w, _ = self._cmd
         x, y, th = self.pose
+        if v == 0.0 and w == 0.0:
+            self._bumper = False
+            return
         nx = x + v * math.cos(th) * self.dt
         ny = y + v * math.sin(th) * self.dt
-        blocked = any(
-            o.on_floor and o.height > 0.05 and math.hypot(o.x - nx, o.y - ny) < self.rover_radius_m + o.radius
-            for o in self.objects
-        )
-        self._bumper = blocked and v > 0
-        if not blocked or v < 0:
-            self.pose[0], self.pose[1] = nx, ny
-        self.pose[2] = math.atan2(math.sin(th + w * self.dt), math.cos(th + w * self.dt))
+        nth = math.atan2(math.sin(th + w * self.dt), math.cos(th + w * self.dt))
+        if self._collides(nx, ny, nth):
+            # The rover stalls. Only a contact on the front bumper strip presses the switch;
+            # a rear or side contact just stops the wheels (seen as a stall by the dock).
+            front = self._collides(nx, ny, nth, front_only=True)
+            if front and not self._bumper:
+                self.bumps += 1
+            if not front:
+                self.stalls += 1
+            self._bumper = front
+            return
+        self._bumper = False
+        self.pose[0], self.pose[1], self.pose[2] = nx, ny, nth
 
     def _tof_sample(self) -> None:
         g = self.geom
@@ -168,47 +237,56 @@ class PickupWorld:
         x, y, th = self.pose
         mx = x + math.cos(th) * g.mount_x_m - math.sin(th) * g.mount_y_m
         my = y + math.sin(th) * g.mount_x_m + math.cos(th) * g.mount_y_m
-        zones = []
-        for az_off, dep in g.zone_beams:
-            zones.append(self._cast(mx, my, th + head + az_off, dep))
+        zones = self._cast_frame(mx, my, th + head)
         self._seq += 1
         pkt = ToFFramePacket(self._seq, int(self.t * 1e6), int(round(self._head_deg * 100)), tuple(zones))
         self._tof_q.append((pkt, self.t, self.get_pose()))
 
-    def _cast(self, mx: float, my: float, az: float, dep: float) -> int:
-        """Range in mm along one zone beam (0 = no target in range)."""
+    def _cast_frame(self, mx: float, my: float, heading: float) -> tuple:
+        """Ranges in mm for all zone beams of one frame (0 = no target in range). Vectorised over objects."""
         g = self.geom
         h = g.mount_height_m
-        ux, uy = math.cos(az), math.sin(az)
-        tan_d = math.tan(dep)
-        s_best = h / tan_d if dep > 1e-6 else float("inf")  # horizontal distance to the floor
-        for o in self.objects:
-            if not o.on_floor:
+        beams = g.zone_beams
+        az = np.array([heading + a for a, _ in beams])
+        dep = np.array([d for _, d in beams])
+        tan_d = np.tan(dep)
+        ux, uy = np.cos(az), np.sin(az)
+        with np.errstate(divide="ignore"):
+            s_best = np.where(dep > 1e-6, h / np.where(dep > 1e-6, tan_d, 1.0), np.inf)
+        s_best = np.minimum(s_best, g.max_range_m)
+        # cylinders standing on the floor
+        if len(self.objects):
+            near = self._floor_mask() & (np.abs(self._ox - mx) < g.max_range_m) & (np.abs(self._oy - my) < g.max_range_m)
+            if near.any():
+                ox, oy, r, H = self._ox[near], self._oy[near], self._or[near], self._oh[near]
+                dx, dy = ox - mx, oy - my                                     # (N,)
+                proj = ux[:, None] * dx + uy[:, None] * dy                    # (B, N)
+                perp2 = dx * dx + dy * dy - proj * proj
+                inside = (perp2 <= r * r) & (proj > 0)
+                half = np.sqrt(np.clip(r * r - perp2, 0, None))
+                s_in = np.maximum(0.0, proj - half)
+                s_out = proj + half
+                z_in = h - s_in * tan_d[:, None]
+                side = inside & (z_in >= 0) & (z_in <= H)
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    s_top = (h - H) / tan_d[:, None]
+                top = inside & (z_in > H) & (dep[:, None] > 1e-6) & (s_top <= s_out)
+                hit = np.where(side, s_in, np.where(top, s_top, np.inf))
+                s_best = np.minimum(s_best, hit.min(axis=1))
+        # static boxes: walls, furniture, tyres, car body
+        out = []
+        for i in range(len(beams)):
+            sb = float(s_best[i])
+            for b in self.boxes:
+                d = ray_box(mx, my, h, float(ux[i]), float(uy[i]), float(tan_d[i]), b, sb)
+                if d < sb:
+                    sb = d
+            if not math.isfinite(sb) or sb >= g.max_range_m:
+                out.append(0)
                 continue
-            dx, dy = o.x - mx, o.y - my
-            proj = dx * ux + dy * uy
-            perp2 = dx * dx + dy * dy - proj * proj
-            if perp2 > o.radius ** 2 or proj <= 0:
-                continue
-            half = math.sqrt(o.radius ** 2 - perp2)
-            s_in, s_out = max(0.0, proj - half), proj + half
-            if s_in >= s_best:
-                continue
-            z_in = h - s_in * tan_d
-            if 0.0 <= z_in <= o.height:
-                s_hit = s_in
-            elif z_in > o.height and dep > 1e-6:
-                s_top = (h - o.height) / tan_d
-                if s_top > s_out:
-                    continue
-                s_hit = s_top
-            else:
-                continue
-            s_best = min(s_best, s_hit)
-        if not math.isfinite(s_best):
-            return 0
-        slant = s_best / max(1e-6, math.cos(dep)) + self.rng.gauss(0.0, self.tof_noise_m)
-        return int(slant * 1000) if g.min_range_m <= slant <= g.max_range_m else 0
+            slant = sb / max(1e-6, math.cos(dep[i])) + self.rng.gauss(0.0, self.tof_noise_m)
+            out.append(int(slant * 1000) if g.min_range_m <= slant <= g.max_range_m else 0)
+        return tuple(out)
 
     def _fpv_frame(self) -> None:
         x, y, th = self.pose
@@ -240,8 +318,10 @@ class PickupWorld:
             lon, lat = c * dx + s * dy, -s * dx + c * dy
             if abs(lon) <= self.drum_capture_depth_m and abs(lat) <= self.drum_half_width_m:
                 o.picked_by = "drum"
+                o.picked_at = self.t
                 bin_id = 1 if o.radius < 0.006 else (2 if o.radius < 0.010 else 3)
-                self._drops.append((self.t + self.bin_lag_s, bin_id))
+                self._drops.append((self.t + self.bin_lag_s[bin_id], bin_id))
+                self._drops = deque(sorted(self._drops))
 
 
 class SimArm:

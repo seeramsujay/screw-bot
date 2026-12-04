@@ -118,6 +118,9 @@ class RoverLink:
     def bumper(self) -> bool:
         return self._bumper
 
+    def pose_sigma(self) -> float:
+        return float(self.ekf.sigma_xy_m)
+
     def poll_tof(self):
         q, self._tof = self._tof, []
         return q

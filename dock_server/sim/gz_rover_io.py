@@ -121,7 +121,7 @@ class GzRoverIO:
         drum_half_width_m: float = 0.07,
         drum_capture_depth_m: float = 0.03,
         drum_max_height_m: float = 0.03,
-        bin_lag_s: float = 0.78,
+        bin_lag_s: Optional[Dict[int, float]] = None,
         fpv_fov_forward_m: Tuple[float, float] = (0.12, 0.45),
         fpv_fov_lateral_m: float = 0.13,
         fpv_noise_m: float = 0.005,
@@ -149,7 +149,7 @@ class GzRoverIO:
         self.zone_grid = zone_grid
         self.tof_range = tof_range
         self.drum = (drum_lever_arm_m, drum_half_width_m, drum_capture_depth_m, drum_max_height_m)
-        self.bin_lag_s = bin_lag_s
+        self.bin_lag_s = bin_lag_s or {1: 0.65, 2: 0.78, 3: 0.92}
         self.fpv_fov_forward_m = fpv_fov_forward_m
         self.fpv_fov_lateral_m = fpv_fov_lateral_m
         self.fpv_noise_m = fpv_noise_m
@@ -174,6 +174,11 @@ class GzRoverIO:
         self._next_fpv = 0.0
         self._tof_seq = 0
         self.picked: Dict[str, str] = {}   # object name -> "drum" | "arm"
+        self.picked_at: Dict[str, float] = {}
+        self.bumps = 0
+        self._bump_active = False
+        self.occlusion_zones = [tuple(z) for z in scenario.get("occlusion_zones", [])]
+        self.occluded_pose_error_m = 0.04
 
         self.node = Node()
         w = self.world
@@ -226,6 +231,13 @@ class GzRoverIO:
     def bumper(self) -> bool:
         with self._lock:
             return self._sim_t <= self._bumper_until
+
+    def pose_sigma(self) -> float:
+        with self._lock:
+            x, y = self._true_pose[0], self._true_pose[1]
+        if any(x0 <= x <= x1 and y0 <= y <= y1 for x0, y0, x1, y1 in self.occlusion_zones):
+            return 2 * self.occluded_pose_error_m
+        return max(self.pose_error_m, 0.005)
 
     def poll_tof(self):
         with self._lock:
@@ -303,6 +315,7 @@ class GzRoverIO:
             self._removed.add(name)
             self._obj_xy.pop(name, None)
         self.picked[name] = how
+        self.picked_at[name] = self.now()
 
     def _sweep_head(self) -> None:
         with self._lock:
@@ -316,9 +329,21 @@ class GzRoverIO:
         self._pub_head.publish(msg)
 
     def _update_pose_error(self) -> None:
-        if self.pose_error_m <= 0:
+        """Same model as the Python simulator: drift while CCTV is blind (under the car),
+        quick correction after re-acquisition, slow wander otherwise."""
+        with self._lock:
+            x, y = self._true_pose[0], self._true_pose[1]
+        if any(x0 <= x <= x1 and y0 <= y <= y1 for x0, y0, x1, y1 in self.occlusion_zones):
+            v, w, _ = self._cmd
+            ds = (abs(v) + 0.05 * abs(w)) * self.period      # drift with distance driven, not time
+            q = 0.03 * math.sqrt(ds) * 0.25 if ds > 0 else 0.0
+            lim = 2 * self.occluded_pose_error_m
+            self._pose_err = [max(-lim, min(lim, e + self.rng.gauss(0, q))) for e in self._pose_err]
             return
-        a = math.exp(-self.period / 5.0)
+        if self.pose_error_m <= 0 and not any(self._pose_err):
+            return
+        tau = 5.0 if max(abs(e) for e in self._pose_err) <= 2.5 * max(self.pose_error_m, 1e-3) else 0.5
+        a = math.exp(-self.period / tau)
         q = self.pose_error_m * math.sqrt(1 - a * a)
         self._pose_err = [a * e + self.rng.gauss(0, q) for e in self._pose_err]
 
@@ -340,7 +365,8 @@ class GzRoverIO:
             if abs(lon) <= depth and abs(lat) <= half_w:
                 self._remove(name, "drum")
                 bin_id = 1 if o["radius"] < 0.006 else (2 if o["radius"] < 0.010 else 3)
-                self._drops.append((self.now() + self.bin_lag_s, bin_id))
+                self._drops.append((self.now() + self.bin_lag_s[bin_id], bin_id))
+                self._drops = deque(sorted(self._drops))
 
     def _fpv(self) -> None:
         t = self.now()
@@ -404,8 +430,10 @@ class GzRoverIO:
 
     def _on_contacts(self, msg) -> None:
         hit = any("ground_plane" not in (c.collision1.name + c.collision2.name) for c in msg.contact)
-        if hit:
-            with self._lock:
+        with self._lock:
+            if hit:
+                if self._sim_t > self._bumper_until + 0.3:
+                    self.bumps += 1      # a new contact, not the same press continuing
                 self._bumper_until = self._sim_t + 0.1
 
 

@@ -80,7 +80,8 @@ def test_rover_model_sdf_parses():
 def test_gazebo_mission_end_to_end(tmp_path):
     from dock_server.mission.run_pickup import run_gz
 
-    report, mission = run_gz(arm=True, arm_url=None, seed=0, max_time_s=600, verbose=False, gui=False,
+    # 0.22 m coverage rows + gap filling: the demo patch takes ~13 min of sim time
+    report, mission = run_gz(arm=True, arm_url=None, seed=0, max_time_s=1500, verbose=False, gui=False,
                              log=str(tmp_path / "gz.log"))
     picked = {g["label"]: g["picked_by"] for g in report["ground_truth"]}
     assert report["state"] == "DONE", report["events"][-10:]

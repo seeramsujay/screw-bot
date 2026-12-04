@@ -73,3 +73,30 @@ than real time instead of losing sensor data.
 
 Change the layout by editing `demo_world()` in `dock_server/sim/pickup_world.py`, or pass `--seed`.
 The world file is regenerated on every `--gz` run.
+
+## Full garage scenarios
+
+The evaluation scenarios (a 6 × 4 m bay with walls, a parked sedan, a workbench, a tool chest, a shelf
+and 20–57 objects) also run in Gazebo, scored against the same ground truth as the Python sweep:
+
+```bash
+python -m sim_gz.build_world --garage full --seed 1              # just write the world (open it with gz sim)
+python -m dock_server.sim.evaluate --backend gz --difficulty full --seeds 1 --jobs 1
+```
+
+Inside Docker, copy the repo in as `run.sh` does and run the second command there.
+
+**Using more cores.** A single Gazebo world barely uses more than one. Physics and every system
+plugin run one after another in one thread, the rendered ToF has a render thread, and lockstep
+waits on a Python round trip each tick. A full garage mission therefore runs at about real time
+however many cores you have. To use a big machine, run **several worlds at once**:
+
+```bash
+python -m dock_server.sim.evaluate --backend gz --difficulty full,hard --seeds 1-2 --jobs 4
+```
+
+Each job is its own `gz sim` process with its own `GZ_PARTITION`, so the identically named topics
+of parallel worlds never mix. Budget about 1 core and 0.6 GB of RAM per world with CPU rendering.
+A real GPU (EGL) speeds up the ToF rendering, but one world stays bound by the single physics thread. A full garage
+mission is about 25–35 min of sim time. In lockstep with CPU rendering it runs at roughly real time
+on an idle machine.

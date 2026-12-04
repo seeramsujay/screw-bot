@@ -55,12 +55,37 @@ def _object_sdf(name: str, x: float, y: float, radius: float, height: float, fer
     </model>"""
 
 
+def _box_sdf(b) -> str:
+    sx, sy, sz = b.xmax - b.xmin, b.ymax - b.ymin, b.zmax - b.zmin
+    cx, cy, cz = (b.xmin + b.xmax) / 2, (b.ymin + b.ymax) / 2, (b.zmin + b.zmax) / 2
+    if b.name.startswith("wall"):
+        color = "0.75 0.75 0.7 1"
+    elif "tyre" in b.name:
+        color = "0.08 0.08 0.08 1"
+    elif "body" in b.name:
+        color = "0.55 0.1 0.1 1"
+    else:
+        color = "0.45 0.32 0.2 1"
+    return f"""
+    <model name="{b.name}">
+      <static>true</static>
+      <pose>{cx:.4f} {cy:.4f} {cz:.4f} 0 0 0</pose>
+      <link name="link">
+        <collision name="collision"><geometry><box><size>{sx:.4f} {sy:.4f} {sz:.4f}</size></box></geometry></collision>
+        <visual name="visual">
+          <geometry><box><size>{sx:.4f} {sy:.4f} {sz:.4f}</size></box></geometry>
+          <material><ambient>{color}</ambient><diffuse>{color}</diffuse></material>
+        </visual>
+      </link>
+    </model>"""
+
+
 def world_sdf(objects: Sequence, rover_pose: Tuple[float, float, float], bounds: Tuple[float, float, float, float],
-              physics_step_s: float = 0.004) -> str:
+              physics_step_s: float = 0.004, boxes: Sequence = ()) -> str:
     rx, ry, rth = rover_pose
     objs = "".join(
         _object_sdf(object_name(i, o.label), o.x, o.y, o.radius, o.height, o.ferrous) for i, o in enumerate(objects)
-    )
+    ) + "".join(_box_sdf(b) for b in boxes)
     x0, y0, x1, y1 = bounds
     cx, cy, sx, sy = (x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0
     return f"""<?xml version="1.0"?>
@@ -137,10 +162,11 @@ def scenario_dict(objects: Sequence, rover_pose, bounds) -> dict:
     }
 
 
-def write_world(objects: Sequence, rover_pose, bounds=(0.2, 0.2, 2.8, 2.3), out: Path = DEFAULT_WORLD) -> Tuple[Path, Path]:
+def write_world(objects: Sequence, rover_pose, bounds=(0.2, 0.2, 2.8, 2.3), out: Path = DEFAULT_WORLD,
+                boxes: Sequence = ()) -> Tuple[Path, Path]:
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(world_sdf(objects, rover_pose, bounds))
+    out.write_text(world_sdf(objects, rover_pose, bounds, boxes=boxes))
     scen = out.with_suffix(".scenario.json")
     scen.write_text(json.dumps(scenario_dict(objects, rover_pose, bounds), indent=2))
     return out, scen
@@ -151,10 +177,17 @@ def main(argv=None) -> int:
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--garage", choices=["open", "full", "hard"], default=None,
+                    help="full garage scenario (walls, car, furniture) instead of the small demo patch")
     ap.add_argument("--out", default=str(DEFAULT_WORLD))
     args = ap.parse_args(argv)
-    w = demo_world(args.seed)
-    sdf, scen = write_world(w.objects, tuple(w.pose), out=Path(args.out))
+    if args.garage:
+        from dock_server.sim.scenarios import garage_scenario
+        sc = garage_scenario(args.seed, args.garage)
+        sdf, scen = write_world(sc.objects, sc.rover_pose, sc.bounds, Path(args.out), boxes=sc.boxes)
+    else:
+        w = demo_world(args.seed)
+        sdf, scen = write_world(w.objects, tuple(w.pose), out=Path(args.out))
     print(f"wrote {sdf}\nwrote {scen}")
     return 0
 

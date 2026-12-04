@@ -55,11 +55,16 @@ small, could be ferrous ──► magnetic drum pass ──► piezo bin-drop pu
                                                      └── no ─► marked non-ferrous ─► arm
 large / tall ───────────────────────────────────────────────────────────────────► arm
 arm: park object on DUM-E taught `front` spot ─► RGC/1 `pick_front` + `place_right`
-     ─► back up, re-sweep ─► still seen? retry (max 3) : picked
+     ─► back up so the spot sits on the ToF floor ring ─► re-sweep
+     ─► any beam aimed at the spot comes back short? retry (max 3)
+     ─► beams return the exact floor range there? picked
+     ─► no evidence either way? retry (never claimed)
 no arm connected: large/tall objects stay in the map as obstacles and are driven around
 ```
 
-DUM-E is only commanded while the base is stopped. DUM-E v1 has no grasp sensor, so a pick counts only when the ToF/FPV re-sweep no longer sees the object.
+DUM-E is only commanded while the base is stopped. DUM-E v1 has no grasp sensor, so a pick counts only with *positive* evidence that the spot is now empty: ToF floor returns there, judged by range deficit against each beam's exact floor range, or the FPV camera looking at the spot without a detection. Section 3 of `docs/08_pickup_test_report.md` explains why "no longer seen" was not enough.
+
+The arm's taught `front` spot is 0.24 m ahead of the rover centre. It must clear the ToF head (0.175 m) plus the widest grippable object (0.045 m radius).
 
 ## 6. Known limitations
 
