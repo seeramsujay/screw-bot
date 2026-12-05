@@ -137,8 +137,11 @@ class FloorSemanticMap:
             p.y += w * (c.y_m - p.y)
             obj.attributes["n_obs"] = n + 1
             obj.attributes["misses"] = 0
+            # height: tallest robust estimate seen (a ToF sees more of an object from closer);
+            # extent: running mean, so one noisy sweep cannot make a box "too wide"
             obj.attributes["height_m"] = max(float(obj.attributes["height_m"]), c.height_m)
-            obj.attributes["extent_m"] = max(float(obj.attributes["extent_m"]), c.extent_m)
+            if c.extent_m > 0:
+                obj.attributes["extent_m"] = float(obj.attributes["extent_m"]) + w * (c.extent_m - float(obj.attributes["extent_m"]))
             if source == "fpv":
                 obj.attributes["source"] = obj.attributes.get("source") or "fpv"
             else:

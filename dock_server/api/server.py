@@ -178,7 +178,7 @@ def create_app(db_path: str | Path = "provenance.db") -> FastAPI:
         return {"simulated_steps": steps, "logged_events": len(new_events), "state": runtime.state_payload()}
 
     @app.post("/api/pickup/sim_run")
-    async def pickup_sim_run(seed: int = 0, arm: bool = True, max_time_s: float = 900.0) -> Dict[str, Any]:
+    async def pickup_sim_run(seed: int = 0, arm: bool = True, max_time_s: float = 1800.0) -> Dict[str, Any]:
         """Run the ToF + semantic-map + drum/DUM-E pickup mission in the simulator."""
         from dock_server.mission.run_pickup import run_sim
 

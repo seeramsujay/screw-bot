@@ -48,7 +48,13 @@ class PickupWorld:
     dt: float = 1.0 / 120.0
     head_rate_dps: float = 180.0        # sweep speed of the head (back and forth over +/-135 deg)
     tof_rate_hz: float = 60.0           # VL53L5CX 4x4 max rate
-    tof_noise_m: float = 0.003
+    # Simulated VL53L5CX (see ToFGeometry.noise_* for the sources): 1-sigma range noise a + b*d,
+    # zones that return no target, short multipath/crosstalk ghosts, and fixed per-zone offsets.
+    tof_noise_a_m: float = 0.002
+    tof_noise_b: float = 0.010
+    tof_dropout: float = 0.03            # datasheet max-range spec is at a 90 % detection rate
+    tof_outlier: float = 0.002           # fraction of returns replaced by a short ghost (0.3-0.95 x range)
+    tof_zone_bias_m: Tuple[float, ...] = ()   # true per-zone offset added to every reading
     fpv_noise_m: float = 0.005
     fpv_period_steps: int = 5           # 10 Hz
     fpv_fov_forward_m: Tuple[float, float] = (0.12, 0.45)
@@ -284,7 +290,16 @@ class PickupWorld:
             if not math.isfinite(sb) or sb >= g.max_range_m:
                 out.append(0)
                 continue
-            slant = sb / max(1e-6, math.cos(dep[i])) + self.rng.gauss(0.0, self.tof_noise_m)
+            true = sb / max(1e-6, math.cos(dep[i]))
+            r = self.rng.random()
+            if r < self.tof_dropout:
+                out.append(0)
+                continue
+            if r < self.tof_dropout + self.tof_outlier:
+                true *= self.rng.uniform(0.3, 0.95)
+            slant = true + self.rng.gauss(0.0, self.tof_noise_a_m + self.tof_noise_b * true)
+            if self.tof_zone_bias_m:
+                slant += self.tof_zone_bias_m[i]
             out.append(int(slant * 1000) if g.min_range_m <= slant <= g.max_range_m else 0)
         return tuple(out)
 
@@ -353,3 +368,30 @@ def demo_world(seed: int = 7) -> PickupWorld:
         SimObject(2.40, 1.70, 0.015, 0.020, False, "cap"),      # small non-ferrous: drum fails -> arm
     ]
     return PickupWorld(objects=objs, pose=[0.4, 0.4, 0.0], seed=seed)
+
+
+def random_zone_bias(n_zones: int, sigma_m: float = 0.015, mean_m: float = 0.02, seed: int = 0) -> Tuple[float, ...]:
+    """Per-zone offsets like a real unit's: a common offset (bench units: ~18-30 mm) plus zone scatter."""
+    rng = random.Random(seed)
+    return tuple(mean_m + rng.gauss(0.0, sigma_m) for _ in range(n_zones))
+
+
+def calibrate_world_tof(world: "PickupWorld", seconds: float = 12.0):
+    """Run the floor calibration the way an operator would: park the same rover (same sensor, same
+    per-zone offsets) on a bare patch, sweep for `seconds`, fit offsets + noise model.
+    Returns a ToFGeometry with the calibration applied."""
+    from dataclasses import replace
+
+    from dock_server.perception.tof_calibration import calibrate_floor
+
+    bare = PickupWorld(objects=[], pose=[5.0, 5.0, 0.0], geom=world.geom, seed=world.seed + 1000,
+                       tof_noise_a_m=world.tof_noise_a_m, tof_noise_b=world.tof_noise_b,
+                       tof_dropout=world.tof_dropout, tof_outlier=world.tof_outlier,
+                       tof_zone_bias_m=world.tof_zone_bias_m)
+    frames = []
+    bare.drive(0.0, 0.0, 0)
+    for _ in range(int(seconds / bare.dt)):
+        bare.step()
+        frames += [pkt for pkt, _, _ in bare.poll_tof()]
+    cal = calibrate_floor(frames, world.geom)
+    return replace(world.geom, zone_offset_m=cal.zone_offset_m, noise_a_m=cal.noise_a_m, noise_b=cal.noise_b), cal

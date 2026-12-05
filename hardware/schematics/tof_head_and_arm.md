@@ -42,8 +42,18 @@ A single-zone VL53L1X also works (`tof.zone_grid: 1`), but it only sees a ring o
 
 1. **Encoder zero:** point the head straight ahead, read the raw AS5600 value and set `AS5600_ZERO_RAW` in `tof_head.cpp`. If CCW head motion decreases the reading, set `AS5600_DIR = -1`.
 2. **Zone orientation:** place a box to the front-left of the rover with the head at 0°. In the dock's ToF hits it must appear at +y. If it is mirrored, set `tof.flip_cols`. If tall objects appear as floor and vice versa, set `tof.flip_rows`. The VL53L5CX image is mirrored relative to the lens, so one flip is normal.
-3. **Tilt and height:** on bare flat floor, run one sweep. Every hit should have `|z| < 4 mm`. A constant offset in z means `mount_height_m` is wrong. A z error that grows with range means `tilt_deg` is wrong.
-4. **Arm taught locations:** jog DUM-E to the rover-frame floor point in `arm.taught_locations_m.front` and save it as `table_front` / `hover_front` in DUM-E's `robot/config/poses.yaml`. Do the same for the stow tray (`right`). Run DUM-E's `tests/test_skills.py` after editing poses.
+3. **Tilt and height:** on bare flat floor, run one sweep. Hits should scatter around `z = 0` (a few mm on the
+   steep rows is noise). A constant offset in z means `mount_height_m` is wrong. A z error that grows with
+   range means `tilt_deg` is wrong.
+4. **Floor calibration (per-zone offsets + noise model):** after the sensor has warmed up for ~15 min (bench
+   units drift by up to ~10 mm while warming up), park on a bare, flat patch with nothing within ~0.8 m and run
+   `python -m dock_server.tools.calibrate_tof_floor --rover --seconds 20`. It measures every floor-facing
+   zone's offset (bench units show 18–30 mm) and fits σ(d) = a + b·d for *this* unit, then writes
+   `dock_server/config/tof_calibration.yaml`. The mission loads that file automatically, and the post-grasp
+   verification scales with the measured σ. Re-run it if the floor or sensor changes. The upper zone row looks
+   above the horizon and can't be floor-calibrated; it only serves tall-object detection, where a few cm don't
+   matter.
+5. **Arm taught locations:** jog DUM-E to the rover-frame floor point in `arm.taught_locations_m.front` and save it as `table_front` / `hover_front` in DUM-E's `robot/config/poses.yaml`. Do the same for the stow tray (`right`). Run DUM-E's `tests/test_skills.py` after editing poses.
 
 ## 5. How the mission picks ("as required")
 

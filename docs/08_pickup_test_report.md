@@ -28,7 +28,7 @@ Metrics (`dock_server/sim/evaluate.py`):
 * **ghosts** — map objects with no real object within 8 cm
 * **bumps** — front-bumper presses
 
-## 2. Final results (current code, 30 complete missions)
+## 2. Results with the ideal sensor model (3 mm noise, no offsets; see section 4 for realistic noise)
 
 | difficulty | runs | done | recall | worst run | drum | arm | wrong tool | false claims | ghosts | bumps | median sim min |
 |---|---|---|---|---|---|---|---|---|---|---|---|
@@ -94,7 +94,74 @@ recall, with 28 false claims, 115 ghosts and over 9,000 bumps.
 | 17 | stall/escape loop for an hour | each recovery looked like progress | progress watchdog: < 0.5 m in 120 s → no-go zone, move on |
 | 18 | evaluation itself hung | `Pool.map` waits forever if a worker dies | one task per worker, streamed results, wall limit |
 
-## 4. Known limitations (not fixed, measured)
+## 4. Real-sensor noise (VL53L5CX) and the retuned verification
+
+**Sources.** ST DS13754 Rev 13, Table 21: 4×4 at 30 Hz, 201–4000 mm, ±4 % (white, dark), ±5 % (17 % grey,
+dark), ±7–8 % (5 klx). These are quoted at 2.7σ and include bias, with a perpendicular target filling the
+field of view; there are no 60 Hz figures. Caroleo et al., *Sensors* 2026, 26(5):1639 (8×8, 15 Hz)
+measured 3–7 mm repeatability at 25–60 cm on grey/dark materials (11 mm on black vinyl at 60 cm), per-unit
+offsets of ~18–30 mm, and a ~15 min thermal warm-up drift. The driver also exposes a per-zone
+`range_sigma_mm` that the firmware does not use yet.
+
+**Model** (`ToFGeometry.noise_*`): σ(d) = 2 mm + 1 % of range, about 8 mm at the 0.64 m floor ring (typical).
+The pessimistic preset (dark floor, daylight) is 3 mm + 2.5 %, with 8 % dropouts and 0.5 % short ghost returns.
+Both simulators apply the same model, plus per-zone offsets (20 ± 15 mm).
+
+**What broke under realistic noise, and the fix:**
+
+| Problem | Fix |
+|---|---|
+| per-zone offsets (cm) swamp the effect being measured (mm) | floor calibration (`tools/calibrate_tof_floor.py`): median residual per zone → `zone_offset_m`, robust spread → σ(d) fit; recovers offsets to ±1.3 mm (typical) / ±2.3 mm (pessimistic) |
+| fixed mm thresholds = 1–2σ of the real noise | every threshold scales with the beam's own σ(d) and depression |
+| single beams can't tell a 1 cm cap (1–2σ) from floor | model-based test: for each beam, the range a cylinder of the target's size would cause vs. the floor range; capped log-likelihood ratio summed over all beams and sweeps (100:1 decision) |
+| at the floor ring a cap barely changes any beam | verify spot placed half a "shadow" (H / tan 6°) in front of the ring: beams aimed beyond it pass over the object and are cut short by several cm |
+| a missed grasp can nudge the object off the modelled spot | "empty" requires every candidate position within 4 cm to be empty; "still" needs ln(13) more evidence |
+| 3 mm washers are invisible to the ToF | thin / camera-labelled objects: only the camera may confirm "empty" |
+| ghost returns built phantom objects, which were then "picked" (122 false claims in the first pessimistic sweep) | clusters need ≥ 1 hit per 1.2 cm of spread; the arm grasps only after the same test says the object is there |
+| noisy cluster widths made boxes "too big for the gripper" | robust (percentile) sizes, averaged across sightings |
+| escape oscillated forward/back and aborted missions | escape scores progress away from the stuck point; escalates (drop target, no-go zone, longer moves) before aborting |
+
+**Verification stress test** (`tests/test_tof_noise.py` and 20 trials per cell; cap 1 cm radius × 1.6 cm):
+
+| case | typical | pessimistic | pessimistic + 4× ghosts |
+|---|---|---|---|
+| truly empty spot | 20/20 empty | 20/20 empty | 20/20 empty |
+| cap still there (on spot / nudged 3–5 cm / smaller than mapped) | 0 false "empty" | 0 false "empty" | 0 false "empty" |
+| 3 mm washer | never "empty" (camera must confirm) | same | same |
+
+**Garage sweeps on the final code** (every mission starts with a floor calibration that removes the simulated unit's per-zone offsets):
+
+**typical (2 mm + 1 %, offsets calibrated out)**, 30 garages: 1036/1114 picked (93.0%), 30/30 finished, **0 false claims**, 3 ghosts, 18 grasps rejected as unverifiable (each costs a retry).
+
+| difficulty | runs | done | recall | worst run | drum | arm | wrong tool | false claims | ghosts | bumps | unverified grasps | median sim min |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| open | 10 | 10 | 94.5% | 70.0% | 135/142 | 49/57 | 4 | 0 | 0 | 22 | 1 | 27.7 |
+| full | 10 | 10 | 92.9% | 86.1% | 247/265 | 85/103 | 10 | 0 | 0 | 58 | 4 | 32.5 |
+| hard | 10 | 10 | 92.5% | 87.3% | 351/395 | 126/152 | 29 | 0 | 3 | 75 | 13 | 39.6 |
+
+* open: missed objects by placement: {'scattered': 5, 'cluster': 3, 'plastic': 3}
+* full: missed objects by placement: {'scattered': 9, 'wall_0.04': 4, 'wall_0.10': 5, 'plastic': 4, 'cluster': 3, 'large': 1}
+* hard: missed objects by placement: {'scattered': 16, 'wall_0.16': 1, 'large': 2, 'wall_0.04': 9, 'wall_0.10': 4, 'plastic': 3, 'cluster': 6}
+
+**pessimistic (3 mm + 2.5 %, 8 % dropouts, 0.5 % ghosts)**, 30 garages: 1022/1114 picked (91.7%), 30/30 finished, **0 false claims**, 13 ghosts, 17 grasps rejected as unverifiable (each costs a retry).
+
+| difficulty | runs | done | recall | worst run | drum | arm | wrong tool | false claims | ghosts | bumps | unverified grasps | median sim min |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| open | 10 | 10 | 93.5% | 75.0% | 135/142 | 47/57 | 4 | 0 | 6 | 20 | 1 | 30.2 |
+| full | 10 | 10 | 92.1% | 86.5% | 247/265 | 86/103 | 6 | 0 | 1 | 52 | 6 | 35.7 |
+| hard | 10 | 10 | 90.9% | 87.0% | 346/395 | 123/152 | 28 | 0 | 6 | 79 | 10 | 40.3 |
+
+* open: missed objects by placement: {'plastic': 4, 'scattered': 5, 'cluster': 3, 'large': 1}
+* full: missed objects by placement: {'scattered': 11, 'wall_0.10': 5, 'wall_0.04': 4, 'cluster': 5, 'plastic': 3, 'tall': 1}
+* hard: missed objects by placement: {'wall_0.04': 7, 'wall_0.10': 4, 'scattered': 19, 'cluster': 9, 'plastic': 7, 'wall_0.16': 1, 'under_car': 1, 'large': 2}
+
+The cost of realistic noise compared with the ideal 3 mm model: about 3 to 5 points of recall, mostly
+plastic caps and wall-adjacent objects that now need more evidence, plus a few extra verification
+sweeps. The safety property holds at both noise levels: no false claims and all missions finish.
+Before these fixes, the first pessimistic sweep had 122 false claims, 404 ghosts and 25 of 30 missions
+cut off by the time limit.
+
+## 5. Known limitations (not fixed, measured)
 
 * **Objects touching a wall or furniture** (≤ 4 cm) — the ToF structure mask hides them, and the rover often
   can't put a tool there. These are most of the remaining misses (`wall_0.04`).
@@ -102,17 +169,22 @@ recall, with 28 false claims, 115 ghosts and over 9,000 bumps.
   stays invisible.
 * **Clusters next to furniture** — the camera never gets a view, so they can't be found.
 * **Under the car**, arm picks run at 8 cm pose uncertainty. Verification keeps the map honest, but expect retries.
-* **Sensor model**: one centre ray per zone, 3 mm Gaussian range noise, flat floor, no rover pitch. The
-  verification thresholds (`verify_*` in `PickupConfig`) are set at ~3σ of that noise. **They must be
-  re-tuned to the real VL53L5CX** (expect 5–8 mm at 0.6 m in 4×4 mode). Floor tilt / rover pitch
-  is not compensated.
+* **Sensor model**: one centre ray per zone, Gaussian noise σ(d), random ghosts and dropouts, flat floor,
+  no rover pitch. Not modelled: grazing-incidence effects on the shallow row. Each zone is about 11° wide and
+  smears along the floor at a 6° depression, which neither ST nor the paper characterise (the paper's angle
+  data stops at 40° from normal). Also not modelled: crosstalk bias below ~60 cm, reflective or wet floors,
+  and floor tilt or rover pitch. **On hardware, run the floor calibration first.** Then check the measured σ
+  of the shallow row against the model. If it is much larger, the verification needs more sweeps (it adapts
+  automatically, but costs time).
 * **The camera is ground truth plus noise** (a stand-in for YOLO): no false positives, no missed detections.
 * **Physics of pickup** (magnet, gripper) is emulated, not simulated.
 
-## 5. Reproduce
+## 6. Reproduce
 
 ```bash
 python -m pytest -q                                                    # unit + regression + one full garage
-python -m dock_server.sim.evaluate --difficulty open,full,hard --seeds 0-9 --jobs 8 --md report.md
+python -m dock_server.sim.evaluate --difficulty open,full,hard --seeds 0-9 --jobs 8 --noise typical --md report.md
+python -m dock_server.sim.evaluate --difficulty open,full,hard --seeds 0-9 --jobs 8 --noise pessimistic
+python -m dock_server.tools.calibrate_tof_floor --sim --noise typical --dry-run      # calibration dry run
 sim_gz/docker/run.sh --test                                            # Gazebo integration tests
 ```

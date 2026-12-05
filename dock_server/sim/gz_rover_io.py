@@ -127,6 +127,11 @@ class GzRoverIO:
         fpv_noise_m: float = 0.005,
         fpv_hz: float = 10.0,
         pose_error_m: float = 0.0,
+        tof_noise_a_m: float = 0.002,
+        tof_noise_b: float = 0.010,
+        tof_dropout: float = 0.03,
+        tof_outlier: float = 0.002,
+        tof_zone_bias_m: Tuple[float, ...] = (),
         seed: int = 7,
     ) -> None:
         from gz.msgs10.clock_pb2 import Clock
@@ -156,6 +161,8 @@ class GzRoverIO:
         self.fpv_period = 1.0 / fpv_hz
         self.pose_error_m = pose_error_m
         self.rng = random.Random(seed)
+        # VL53L5CX model applied here (the SDF gpu_lidar noise is near zero): same as the Python sim
+        self.tof_noise = (tof_noise_a_m, tof_noise_b, tof_dropout, tof_outlier, tuple(tof_zone_bias_m))
 
         self._lock = threading.Lock()
         self._sim_t = 0.0
@@ -421,12 +428,32 @@ class GzRoverIO:
             if head is None or pose is None:
                 return
             err = tuple(self._pose_err)
-        zones = zones_from_scan(list(msg.ranges), self.zone_grid, *self.tof_range)
+        zones = self._sensor_model(zones_from_scan(list(msg.ranges), self.zone_grid, *self.tof_range))
         est = (pose[0] + err[0], pose[1] + err[1], pose[2])
         with self._lock:
             self._tof_seq += 1
             pkt = ToFFramePacket(self._tof_seq, int(t * 1e6), int(round(math.degrees(head[0]) * 100)), zones)
             self._tof_q.append((pkt, t, est))
+
+    def _sensor_model(self, zones: Tuple[int, ...]) -> Tuple[int, ...]:
+        """Range noise a + b*d, no-target dropouts, short multipath/crosstalk ghosts, per-zone offsets."""
+        a, b, drop, ghost, bias = self.tof_noise
+        lo, hi = self.tof_range
+        out = []
+        for k, mm in enumerate(zones):
+            if mm == 0:
+                out.append(0)
+                continue
+            d = mm * 1e-3
+            r = self.rng.random()
+            if r < drop:
+                out.append(0)
+                continue
+            if r < drop + ghost:
+                d *= self.rng.uniform(0.3, 0.95)
+            d += self.rng.gauss(0.0, a + b * d) + (bias[k] if bias else 0.0)
+            out.append(int(d * 1000) if lo <= d <= hi else 0)
+        return tuple(out)
 
     def _on_contacts(self, msg) -> None:
         hit = any("ground_plane" not in (c.collision1.name + c.collision2.name) for c in msg.contact)

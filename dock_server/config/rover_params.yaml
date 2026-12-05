@@ -63,6 +63,12 @@ tof:
   sweep_limit_deg: 135.0  # chassis blocks the rear quadrant
   floor_tol_m: 0.008
   max_range_m: 2.0
+  # Range noise sigma(d) = noise_a_m + noise_b * d. The defaults (2 mm + 1 %) follow DS13754 Table 21 and
+  # published bench data. Per-zone offsets (zone_offset_m) and this unit's measured noise come from
+  # `python -m dock_server.tools.calibrate_tof_floor --rover`, which writes config/tof_calibration.yaml.
+  # That file overrides these keys; the post-grasp verification scales with the measured sigma.
+  noise_a_m: 0.002
+  noise_b: 0.010
 
 # Object pickup mission (mission.pickup_mission.PickupConfig).
 pickup:

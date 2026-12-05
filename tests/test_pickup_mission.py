@@ -44,7 +44,8 @@ def test_flat_floor_has_no_objects():
     _sweep(w, proc)
     assert proc.hits, "floor returns expected"
     assert proc.clusters() == []
-    assert max(abs(h.z_m) for h in proc.hits) < w.geom.floor_tol_m
+    # realistic sensor: noise + rare ghost returns; almost every return must still classify as floor
+    assert sum(h.is_object for h in proc.hits) <= 0.01 * len(proc.hits)
 
 
 def test_box_is_located_and_sized():

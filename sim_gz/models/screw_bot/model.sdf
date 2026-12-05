@@ -150,7 +150,9 @@
             <vertical><samples>4</samples><resolution>1</resolution><min_angle>-0.294524</min_angle><max_angle>0.294524</max_angle></vertical>
           </scan>
           <range><min>0.03</min><max>2.0</max><resolution>0.001</resolution></range>
-          <noise><type>gaussian</type><mean>0</mean><stddev>0.003</stddev></noise>
+          <!-- near-zero here: the bridge applies the VL53L5CX model (range-proportional noise, dropouts,
+               ghosts, per-zone offsets), see dock_server/sim/gz_rover_io.py _sensor_model -->
+          <noise><type>gaussian</type><mean>0</mean><stddev>0.0005</stddev></noise>
         </lidar>
       </sensor>
     </link>

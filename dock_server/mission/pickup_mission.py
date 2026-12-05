@@ -23,6 +23,8 @@ from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence, Tupl
 from dock_server.comms.udp_protocol import ToFFramePacket
 from dock_server.estimation.dc_ekf import wrap_angle
 from dock_server.manipulation.dume_client import Manipulator
+from dock_server.mission.verification import (EMPTY, STILL, SpotEvidence, VerifyParams, beam_llr,
+                                              candidate_offsets, decide, object_range)
 from dock_server.perception.tof_scanner import ToFScanProcessor
 from dock_server.planning.geometry import StaticBox, footprint, rect_hits_box
 from dock_server.planning.grid_planner import GridPlanner
@@ -79,11 +81,7 @@ class PickupConfig:
     gap_min_cells: int = 6             # ... patches of at least this many 5 cm cells
     gap_wall_clearance_m: float = 0.12 # floor closer than this to structure is the wall sweep's / out of reach
     gap_max_targets: int = 60
-    verify_obj_z_m: float = 0.0025     # post-grasp check: return this far above the floor = something there
-    verify_floor_z_m: float = 0.0015   # ... within this of the floor = bare floor
-    verify_deficit_obj_m: float = 0.010   # beam aimed at the spot comes back this much short = something there
-                                          # (>= 3 sigma of range noise; re-tune for the real sensor)
-    verify_deficit_floor_m: float = 0.006 # ... within this (2 sigma) of the floor range = bare floor
+    verify: VerifyParams = field(default_factory=VerifyParams)   # post-grasp statistics (see verification.py)
     max_sigma_new_tof_m: float = 0.09  # don't create ToF objects while the pose is more uncertain than this
     fpv_fov_forward_m: Tuple[float, float] = (0.12, 0.45)
     fpv_fov_lateral_m: float = 0.13
@@ -175,19 +173,24 @@ class PickupMission:
         self._target: Optional[PickTarget] = None
         self._goal: Optional[Pose] = None
         self._u: Tuple[float, float] = (1.0, 0.0)
-        self._verify_n_obs = 0
         self._refine_n_obs = 0
         self._refine_replans = 0
         self._stall_ref = None
         self._last_tick_t: Optional[float] = None
         self._verify_xy = (0.0, 0.0)
         self._verify_extent = 0.0
-        self._verify_tof_obj = self._verify_tof_floor = self._verify_fpv_seen = self._verify_tof_deficit = 0
-        self._verify_fpv_view_s = 0.0
+        self._verify_height = 0.0
+        self._verify_cands = [(0.0, 0.0)]
+        self._refine_ev: Optional[SpotEvidence] = None
+        self._refine_rounds = 0
+        self._verify_ev = SpotEvidence()
+        self._verify_rounds = 0
         self._escape_from = None
         self._escape_try = 0
         self._escape_plan: Optional[Tuple[float, float]] = None
         self._escape_until = 0.0
+        self._escape_round = 1
+        self._escape_last: Optional[Tuple[float, float]] = None
         self._leg_plans: Dict[Tuple[float, float], int] = {}
         self._detour_pts: set = set()
         self._backoff_from = (0.0, 0.0)
@@ -288,6 +291,8 @@ class PickupMission:
                 self.world.mark_attempt_failed(self._target.object_id, self._target.method)
             self._escape_from = (pose, self.state)
             self._escape_try = 0
+            self._escape_round = 1
+            self._escape_last = None
             self._escape_plan = None
             self._set_state("ESCAPE")
             return
@@ -313,11 +318,17 @@ class PickupMission:
         for label, conf, rx, ry, p in self.io.poll_fpv():
             c, s = math.cos(p[2]), math.sin(p[2])
             dets.append((label, conf, p[0] + c * rx - s * ry, p[1] + s * rx + c * ry))
+        if self.state == "REFINE" and self._target is not None and self._refine_ev is not None:
+            o = self.world.map.get_object(self._target.object_id)
+            if o is not None:
+                self._refine_ev.fpv_seen += sum(1 for d in dets if math.hypot(d[2] - o.pose.position.x,
+                                                                                d[3] - o.pose.position.y) < 0.10)
         if self.state == "VERIFY" and self._target is not None:
             tx, ty = self._verify_xy
-            self._verify_fpv_seen += sum(1 for d in dets if math.hypot(d[2] - tx, d[3] - ty) < 0.10)
+            ev = self._verify_ev
+            ev.fpv_seen += sum(1 for d in dets if math.hypot(d[2] - tx, d[3] - ty) < 0.10)
             if self._in_fpv_view(pose, tx, ty):
-                self._verify_fpv_view_s += self.io.now() - self._last_tick_t if self._last_tick_t else 0.0
+                ev.fpv_view_s += self.io.now() - self._last_tick_t if self._last_tick_t else 0.0
         self._last_tick_t = now
         if dets:
             self.world.update_from_fpv(dets, now)
@@ -336,27 +347,14 @@ class PickupMission:
 
     def _close_revolution(self, pose: Pose, now: float) -> None:
         if self.state == "VERIFY" and self._target is not None:
-            tx, ty = self._verify_xy
-            # At the floor ring the beam grazes the floor, so an object there is hit only a few mm up.
-            # Judge each return against the exact floor range instead of the 8 mm object threshold:
-            # floor-consistent = within ~1.5 cm of the floor range (|z| <= 1.5 mm at this depression).
-            # Judge beams by *range deficit*: each beam's floor range is known exactly, so anything on
-            # its path shortens it. A 1 cm cap on the ring is hit only ~1-2 mm above the floor (height
-            # can't tell), but it cuts the range by ~1 cm, far above the ~3 mm noise.
-            r_obj = 0.06 + self._verify_extent / 2 + 1.5 * self._sigma()   # a missed object may sit off the mapped spot
-            r_beam = 0.03 + self._verify_extent / 2 + self._sigma()
-            for h in self.tof.hits:
-                d = math.hypot(h.x_m - tx, h.y_m - ty)
-                if d < r_obj and h.z_m > self.cfg.verify_obj_z_m:
-                    self._verify_tof_obj += 1
-                    continue
-                if math.isnan(h.fx_m):
-                    continue
-                df = math.hypot(h.fx_m - tx, h.fy_m - ty)
-                if df < r_beam and h.deficit_m > self.cfg.verify_deficit_obj_m:
-                    self._verify_tof_deficit += 1
-                elif df < 0.05 and abs(h.deficit_m) <= self.cfg.verify_deficit_floor_m:
-                    self._verify_tof_floor += 1
+            self._collect_verify_evidence()
+        elif self.state == "REFINE" and self._target is not None and self._refine_ev is not None:
+            obj = self.world.map.get_object(self._target.object_id)
+            if obj is not None:
+                self._collect_spot_evidence(self._refine_ev, (obj.pose.position.x, obj.pose.position.y),
+                                            float(obj.attributes.get("extent_m", 0.0)),
+                                            float(obj.attributes.get("height_m", 0.0)),
+                                            candidate_offsets(self.cfg.verify))
         clusters = []
         c, s = math.cos(pose[2]), math.sin(pose[2])
         tx, ty = self.cfg.arm_taught_xy.get(self.cfg.arm_stow, (1e9, 1e9))
@@ -633,6 +631,22 @@ class PickupMission:
             self.world.mark_attempt_failed(obj.id, METHOD_ARM)
             self._set_state("SELECT")
             return
+        if method == METHOD_ARM and self._refine_ev is not None:
+            # Grasp only what the sensors positively show is there: the same likelihood test that
+            # verifies a pick afterwards must say STILL now. A phantom (noise/ghost cluster) fails here
+            # instead of being "picked" and claimed.
+            verdict, info = decide(self._refine_ev, self.cfg.verify)
+            if verdict != STILL:
+                if self._refine_rounds < 2:
+                    self._refine_rounds += 1
+                    self._scan_until = self._sweeps + 1
+                    self.tof.reset()
+                    return
+                self.world.mark_inspect_miss(obj.id)
+                self.world.mark_inspect_miss(obj.id)          # not there twice over: drop the sighting
+                self._emit("not_confirmed_for_grasp", object_id=obj.id, evidence=info)
+                self._set_state("SELECT")
+                return
         self._target = PickTarget(obj.id, obj.pose.position.x, obj.pose.position.y,
                                   obj.attributes["size_class"], obj.attributes["label"], method,
                                   int(obj.attributes.get("attempts", 0)), True)
@@ -721,33 +735,76 @@ class PickupMission:
         obj = self.world.map.get_object(self._target.object_id)
         self._verify_xy = (self._target.x_m, self._target.y_m)
         self._verify_extent = float(obj.attributes.get("extent_m", 0.0)) if obj else 0.0
-        self._verify_tof_obj = self._verify_tof_floor = self._verify_fpv_seen = self._verify_tof_deficit = 0
-        self._verify_fpv_view_s = 0.0
+        self._verify_height = float(obj.attributes.get("height_m", 0.0)) if obj else 0.0
+        self._verify_cands = candidate_offsets(self.cfg.verify)
+        self._verify_ev = self._new_spot_evidence(obj)
+        self._verify_rounds = 1
+
+    def _collect_verify_evidence(self) -> None:
+        self._collect_spot_evidence(self._verify_ev, self._verify_xy, self._verify_extent, self._verify_height,
+                                    self._verify_cands)
+
+    def _new_spot_evidence(self, obj) -> SpotEvidence:
+        h = float(obj.attributes.get("height_m", 0.0)) if obj else 0.0
+        fastener = obj is not None and obj.attributes.get("label") in ("Bolt", "Screw", "Nut", "Washer")
+        thin = obj is None or obj.attributes.get("source") == "fpv" or h < self.cfg.verify.thin_height_m
+        return SpotEvidence(n_candidates=len(candidate_offsets(self.cfg.verify)), fpv_can_see=fastener,
+                            tof_usable=not thin)
+
+    def _collect_spot_evidence(self, ev: SpotEvidence, xy, extent: float, obj_height: float, cands) -> None:
+        """Gather this sweep's returns around a spot (see verification.py for the decision)."""
+        tx, ty = xy
+        vp = self.cfg.verify
+        r_obj = 0.06 + extent / 2 + 1.5 * self._sigma()   # a missed object may sit off the mapped spot
+        radius = min(0.05, max(vp.min_radius_m, extent / 2))
+        height = min(0.10, max(vp.min_height_m, obj_height))
+        mount_h = self.tof.geom.mount_height_m
+        for h in self.tof.hits:
+            if math.hypot(h.x_m - tx, h.y_m - ty) < r_obj and h.z_m > max(vp.proud_min_m, vp.proud_k * h.z_sigma_m):
+                ev.proud += 1
+                continue
+            if math.isnan(h.fx_m) or h.sigma_m <= 0:
+                continue
+            # the hit carries the beam's floor intercept and its deficit: floor range, measured range
+            s_f = math.hypot(h.fx_m - h.sx_m, h.fy_m - h.sy_m)
+            if s_f < 1e-6:
+                continue
+            d_floor = math.hypot(s_f, mount_h)
+            measured = d_floor - h.deficit_m
+            for k, (ox, oy) in enumerate(cands):
+                d_obj = object_range(h.sx_m, h.sy_m, h.fx_m, h.fy_m, d_floor, mount_h, tx + ox, ty + oy, radius, height)
+                if d_obj is None:
+                    continue
+                llr = beam_llr(measured, d_floor, d_obj, h.sigma_m, vp)
+                if llr is not None:
+                    ev.llr[k] += llr
+                    ev.beams[k] += 1
 
     def _st_verify(self, pose: Pose) -> None:
-        """DUM-E has no grasp sensor. A pick counts only with *positive* evidence that the spot
-        is now empty: ToF floor returns there, or the FPV camera looking at it without a detection.
-        Any sighting within 10 cm means the object is still there."""
+        """DUM-E has no grasp sensor. A pick counts only with *positive* evidence that the spot is now
+        empty; the decision is statistical over all beams aimed at it (real ToF noise is ~8 mm here).
+        Undecided after a sweep: sweep again, up to `verify.max_sweeps`, then fail the attempt."""
         self._drive(0.0, 0.0, 0)
         if self._sweeps < self._scan_until:
             return
         tid = self._target.object_id
-        # One return standing >2.5 mm proud of the floor near the spot is already evidence (range noise is
-        # ~0.3 mm in z at this depression). A wrong "still there" costs a retry; a wrong "picked" leaves it.
-        still = self._verify_fpv_seen > 0 or self._verify_tof_obj >= 1 or self._verify_tof_deficit >= 2
-        empty = self._verify_tof_floor >= 3 or self._verify_fpv_view_s >= 0.5
-        ev = dict(tof_obj=self._verify_tof_obj, tof_short=self._verify_tof_deficit, tof_floor=self._verify_tof_floor,
-                  fpv_seen=self._verify_fpv_seen, fpv_view_s=round(self._verify_fpv_view_s, 2))
+        verdict, info = decide(self._verify_ev, self.cfg.verify)
+        if verdict not in (STILL, EMPTY) and self._verify_rounds < self.cfg.verify.max_sweeps:
+            self._verify_rounds += 1
+            self._scan_until = self._sweeps + 1
+            self.tof.reset()
+            return
+        info["sweeps"] = self._verify_rounds
         obj = self.world.map.get_object(tid)
-        if still or not empty:
+        if verdict != EMPTY:
             if obj is not None:
                 self.world.mark_attempt_failed(tid, METHOD_ARM)
-            reason = "object still seen after grasp" if still else "could not verify the spot is empty"
-            self._emit("pick_failed", object_id=tid, method=METHOD_ARM, reason=reason, evidence=ev)
+            reason = "object still seen after grasp" if verdict == STILL else "could not verify the spot is empty"
+            self._emit("pick_failed", object_id=tid, method=METHOD_ARM, reason=reason, evidence=info)
         else:
             if obj is not None:
                 self.world.mark_picked(tid, METHOD_ARM)
-            self._emit("picked", object_id=tid, method=METHOD_ARM, evidence=ev)
+            self._emit("picked", object_id=tid, method=METHOD_ARM, evidence=info)
         self._set_state("SELECT")
 
     def _in_fpv_view(self, pose: Pose, x: float, y: float) -> bool:
@@ -775,45 +832,61 @@ class PickupMission:
     _ESCAPE_MOVES = ((-0.08, 0.0), (0.08, 0.0), (0.0, 0.8), (0.0, -0.8), (-0.06, 0.6), (-0.06, -0.6))
 
     def _st_escape(self, pose: Pose) -> None:
-        """Stalled or wedged. Simulate short manoeuvres (1 s, forward/back x 5 turn rates) against
-        the known structure + mapped obstacles, execute the collision-free one that gains the most
-        clearance, and repeat until the rover has room to turn (or give up after a few rounds)."""
+        """Stalled or wedged. Simulate short manoeuvres against the known structure + mapped obstacles and
+        execute the collision-free one that gains the most clearance *and* progress away from where we
+        got stuck (no undoing the previous move). Done when there is room to plan out or the rover has
+        moved 15 cm. If that fails, give up on the current target, mark a no-go zone and try again with
+        longer moves; abort only if the rover cannot move at all."""
         start, prev_state = self._escape_from
         clear = self.planner.clearance((pose[0], pose[1]))
+        moved = math.hypot(pose[0] - start[0], pose[1] - start[1])
         if self._escape_plan is None or self.io.now() >= self._escape_until:
-            if self._escape_try > 0 and clear >= self.cfg.narrow_inflate_m + 0.01:   # room to plan out
+            if self._escape_try > 0 and (clear >= self.cfg.narrow_inflate_m - 1e-6 or moved >= 0.15):
                 self._drive(0.0, 0.0, 0)
                 self._emit("escaped", moves=self._escape_try)
                 self._stall_ref = None
                 self._escape_plan = None
                 self._set_state("SELECT")
                 return
-            if self._escape_try >= 8:
-                if math.hypot(pose[0] - start[0], pose[1] - start[1]) > 0.04:
-                    self._emit("escaped", moves=self._escape_try, partial=True)
-                    self._escape_plan = None
-                    self._set_state("SELECT")
-                else:
-                    self._emit("stuck", pose=[round(v, 2) for v in pose])
-                    self.abort("stuck: no escape move frees the rover")
-                return
-            self._escape_plan = self._best_escape(pose)
-            self._escape_until = self.io.now() + 1.0
+            if self._escape_try >= 8 * self._escape_round:
+                if self._escape_round >= 3:
+                    if moved > 0.04:
+                        self._emit("escaped", moves=self._escape_try, partial=True)
+                        self._escape_plan = None
+                        self._set_state("SELECT")
+                    else:
+                        self._emit("stuck", pose=[round(v, 2) for v in pose])
+                        self.abort("stuck: no escape move frees the rover")
+                    return
+                # escalate: whatever we were going for is not worth it; avoid this spot; longer moves
+                self._escape_round += 1
+                if self._target is not None:
+                    self.world.mark_unreachable(self._target.object_id, "rover wedged on approach")
+                    self._target = None
+                self._bump_obstacles.append((start[0], start[1], 0.15))
+                self._explore_key = None
+                self._emit("escape_escalated", round=self._escape_round)
+            horizon = 1.0 * self._escape_round
+            self._escape_plan = self._best_escape(pose, start, horizon)
+            self._escape_until = self.io.now() + horizon
             self._escape_try += 1
         v, w = self._escape_plan
         self.io.drive(v, w, 0)    # bypass _drive: escape moves must not reset the stall detector
 
-    def _best_escape(self, pose: Pose) -> Tuple[float, float]:
+    def _best_escape(self, pose: Pose, start: Optional[Pose] = None, horizon: float = 1.0) -> Tuple[float, float]:
         boxes = self._blocking_boxes(None)
         gp = self.planner
+        start = start or pose
+        last = self._escape_last
         best, best_score = None, -1e9
+        steps = max(1, int(round(horizon / 0.1)))
         for v in (-0.08, 0.08, -0.04, 0.04, 0.0):
             for w in (0.0, 0.5, -0.5, 1.0, -1.0):
                 if v == 0.0 and w == 0.0:
                     continue
                 x, y, th = pose
                 ok = True
-                for _ in range(10):                      # 1 s in 0.1 s steps
+                for _ in range(steps):
                     x += v * math.cos(th) * 0.1
                     y += v * math.sin(th) * 0.1
                     th += w * 0.1
@@ -822,11 +895,15 @@ class PickupMission:
                         break
                 if not ok:
                     continue
-                score = gp.clearance((x, y)) + 0.02 * abs(v) / 0.08
+                progress = math.hypot(x - start[0], y - start[1])
+                score = gp.clearance((x, y)) + 0.5 * progress
+                if last is not None and v * last[0] < 0 and abs(w - last[1]) < 1e-9:
+                    score -= 0.2          # don't undo the previous escape move
                 if score > best_score:
                     best, best_score = (v, w), score
         if best is None:   # nothing is collision-free in the model: fall back to the fixed sequence
-            best = self._ESCAPE_MOVES[min(self._escape_try, len(self._ESCAPE_MOVES) - 1)]
+            best = self._ESCAPE_MOVES[min(self._escape_try, len(self._ESCAPE_MOVES) - 1) % len(self._ESCAPE_MOVES)]
+        self._escape_last = best
         return best
 
     def _trapped(self, pose: Pose) -> bool:
@@ -1025,7 +1102,8 @@ class PickupMission:
         if obj is not None and obj.attributes.get("source") == "fpv":
             return self.cfg.fpv_look_m
         g = self.tof.geom
-        return g.mount_x_m + g.floor_ring_m()
+        h = float(obj.attributes.get("height_m", 0.0)) if obj is not None else 0.0
+        return g.mount_x_m + g.verify_distance_m(max(self.cfg.verify.min_height_m, min(0.10, h)))
 
     def _ring_center_m(self) -> float:
         """Forward distance (rover frame) at which the ToF floor band sees short objects best."""
@@ -1070,6 +1148,9 @@ class PickupMission:
 
     def _begin_refine(self) -> None:
         self._begin_scan(1, state="REFINE")
+        obj = self.world.map.get_object(self._target.object_id) if self._target is not None else None
+        self._refine_ev = self._new_spot_evidence(obj) if obj is not None else None
+        self._refine_rounds = 1
 
     def _set_state(self, state: str, **info: Any) -> None:
         if state != self.state:

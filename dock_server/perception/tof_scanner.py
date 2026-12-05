@@ -44,6 +44,20 @@ class ToFGeometry:
     max_hit_z_m: float = 0.14     # hits higher than this are overhead (car underbody, bench top): ignored
     min_range_m: float = 0.03
     max_range_m: float = 2.0
+    # Range noise model, 1 sigma: sigma(d) = noise_a_m + noise_b * d.
+    # VL53L5CX DS13754 Rev 13, Table 21 (4x4 30 Hz, 201-4000 mm): +/-4 % white, +/-5 % 17 % grey in the dark,
+    # +/-7-8 % at 5 klx, quoted at 2.7 sigma including bias -> <= 1.5-3 % sigma. Independent bench data
+    # (Caroleo et al., Sensors 2026, 8x8 15 Hz) measured 3-7 mm repeatability at 25-60 cm on grey/dark
+    # materials. Default: 2 mm + 1 % (8 mm at the 0.64 m floor ring). Replace with the per-unit fit from
+    # `python -m dock_server.tools.calibrate_tof_floor`.
+    noise_a_m: float = 0.002
+    noise_b: float = 0.010
+    # Per-zone range offsets (m), subtracted from every reading. ST quotes no per-zone bias; bench units show
+    # 18-30 mm offsets and a ~15 min thermal warm-up drift. Measured on bare floor by the calibration tool.
+    zone_offset_m: Tuple[float, ...] = ()
+
+    def range_sigma(self, d_m: float) -> float:
+        return self.noise_a_m + self.noise_b * d_m
 
     @property
     def tilt_rad(self) -> float:
@@ -114,6 +128,17 @@ class ToFGeometry:
                 best = mid
         return best if best is not None else 0.3
 
+    def verify_distance_m(self, object_height_m: float, max_shadow_m: float = 0.15) -> float:
+        """Horizontal head-to-spot distance for the post-grasp check: half a shadow length short of the
+        floor ring. A shallow beam aimed at the ring passes over the spot at a height below the object, so
+        an object still there cuts that beam short by up to the shadow length (H / tan(depression)). Many
+        sigma, even for a 1-2 cm cap; an empty spot returns the bare floor range."""
+        ring = self.floor_ring_m()
+        deps = [d for _, d in self.zone_beams if d > math.radians(0.5)]
+        dep = min(deps) if deps else self.tilt_rad
+        shadow = min(max_shadow_m, object_height_m / math.tan(dep))
+        return max(0.05, ring - 0.5 * shadow)
+
     def floor_ring_m(self) -> float:
         """Horizontal distance from the head where the shallowest floor-hitting row meets the floor
         (inner columns). Floor returns there are positive evidence that a spot is empty."""
@@ -155,6 +180,8 @@ class ToFHit:
     fx_m: float = math.nan   # where this beam meets flat floor (world), NaN if it never does in range
     fy_m: float = math.nan
     deficit_m: float = math.nan  # expected floor slant range - measured range (> 0: something in the way)
+    sigma_m: float = 0.0         # 1-sigma range noise of this reading (sensor model)
+    z_sigma_m: float = 0.0       # ... projected on height: sigma * sin(depression)
 
 
 @dataclass
@@ -183,10 +210,13 @@ def size_class(height_m: float, extent_m: float) -> str:
 class ToFScanProcessor:
     """Turns ToF frames plus rover pose into object clusters, one sweep at a time."""
 
-    def __init__(self, geometry: Optional[ToFGeometry] = None, cluster_eps_m: float = 0.045, min_hits: int = 2) -> None:
+    def __init__(self, geometry: Optional[ToFGeometry] = None, cluster_eps_m: float = 0.045, min_hits: int = 3) -> None:
+        # min_hits 3: real VL53L5CX data has ghost returns; two of them landing close together in one
+        # sweep must not become an "object" worth driving over to inspect
         self.geom = geometry or ToFGeometry()
         self.cluster_eps_m = cluster_eps_m
         self.min_hits = min_hits
+        self.min_density_m = 0.012   # need >= 1 hit per 1.2 cm of cluster spread
         self.hits: List[ToFHit] = []
         # ignore_fn(x, y, z) -> True for returns from known static structure (walls, furniture, tyres)
         self.ignore_fn: Optional[Callable[[float, float, float], bool]] = None
@@ -207,9 +237,12 @@ class ToFScanProcessor:
         sx = px + c * g.mount_x_m - s * g.mount_y_m
         sy = py + s * g.mount_x_m + c * g.mount_y_m
         out = []
-        for (az, dep), mm in zip(beams, frame.zones_mm):
-            d = mm * 1e-3
-            if mm == 0 or d < g.min_range_m or d > g.max_range_m:
+        offsets = g.zone_offset_m if len(g.zone_offset_m) == len(beams) else None
+        for k, ((az, dep), mm) in enumerate(zip(beams, frame.zones_mm)):
+            if mm == 0:
+                continue
+            d = mm * 1e-3 - (offsets[k] if offsets else 0.0)
+            if d < g.min_range_m or d > g.max_range_m:
                 continue
             rx, ry, z = g.beam_to_rover(head, d, az, dep)
             if z < -0.02:  # below floor: multipath / glare
@@ -228,7 +261,12 @@ class ToFScanProcessor:
                     frx, fry, _ = g.beam_to_rover(head, d_floor, az, dep)
                     fx, fy = px + c * frx - s * fry, py + s * frx + c * fry
                     deficit = d_floor - d
-            hit = ToFHit(t_s, wx, wy, z, z >= g.floor_tol_m, sx, sy, fx, fy, deficit)
+            sig = g.range_sigma(d)
+            z_sig = sig * abs(math.sin(dep))
+            # a return is "object" only if it stands clear of the floor by the threshold AND 3 sigma of
+            # its own height noise (steep rows see more height noise per mm of range noise)
+            is_obj = z >= max(g.floor_tol_m, 3.0 * z_sig)
+            hit = ToFHit(t_s, wx, wy, z, is_obj, sx, sy, fx, fy, deficit, sig, z_sig)
             self.hits.append(hit)
             out.append(hit)
         return out
@@ -266,8 +304,19 @@ class ToFScanProcessor:
                 continue
             members = [obj[i] for i in idx]
             p = pts[idx]
-            centroid = p.mean(axis=0)
-            extent = float(np.max(np.linalg.norm(p - centroid, axis=1)) * 2.0) if len(idx) > 1 else 0.0
+            # Density: a real object returns hits about as densely as the beams sample it; ghost returns
+            # (multipath/crosstalk) and noise tails chain into sparse clusters (3-4 hits over 3-9 cm).
+            spread = float(np.max(np.linalg.norm(p - np.median(p, axis=0), axis=1)) * 2.0)
+            if len(idx) < math.ceil(spread / self.min_density_m):
+                continue
+            centroid = np.median(p, axis=0)
+            # Robust size: real ToF data carries ghost returns (multipath/crosstalk) and ~1 % range noise,
+            # and a single stray hit next to a box must not make it "too wide for the gripper".
+            radial = np.linalg.norm(p - centroid, axis=1)
+            if len(idx) >= 5:
+                extent = float(np.percentile(radial, 80) * 2.0)
+            else:
+                extent = float(np.max(radial) * 2.0) if len(idx) > 1 else 0.0
             # A ToF only sees the near face. For a round-ish object of radius R the
             # visible half-arc centroid sits 2R/pi in front of the true centre, so
             # push it away from the sensor (keeps views from different sides consistent).
@@ -279,7 +328,8 @@ class ToFScanProcessor:
                 ObjectCluster(
                     x_m=float(centre[0]),
                     y_m=float(centre[1]),
-                    height_m=max(m.z_m for m in members),
+                    height_m=float(np.percentile([m.z_m for m in members], 90)) if len(members) >= 5
+                    else max(m.z_m for m in members),
                     extent_m=extent,
                     n_hits=len(idx),
                     t_s=max(m.t_s for m in members),

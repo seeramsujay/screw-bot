@@ -32,9 +32,18 @@ from dock_server.planning.coverage_planner import TwoLayerCoveragePlanner
 from dock_server.semantic.world_model import FloorSemanticMap
 
 
-def tof_geometry_from_config(rover_cfg: Dict[str, Any]) -> ToFGeometry:
-    t = rover_cfg.get("tof", {})
+def tof_geometry_from_config(rover_cfg: Dict[str, Any], with_calibration: bool = True) -> ToFGeometry:
+    """rover_params.yaml `tof:`, overlaid with config/tof_calibration.yaml (per-zone offsets and the
+    measured noise model) when the floor calibration has been run."""
+    t = dict(rover_cfg.get("tof", {}))
+    if with_calibration:
+        from dock_server.config_loader import CONFIG_DIR, load_yaml
+        cal_path = CONFIG_DIR / "tof_calibration.yaml"
+        if cal_path.exists():
+            t.update(load_yaml(cal_path))
     fields = {k: v for k, v in t.items() if k in ToFGeometry.__dataclass_fields__}
+    if "zone_offset_m" in fields:
+        fields["zone_offset_m"] = tuple(float(v) for v in fields["zone_offset_m"])
     return ToFGeometry(**fields)
 
 

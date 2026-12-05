@@ -28,6 +28,16 @@ import time
 from typing import Dict, List, Optional, Sequence
 
 
+# Sensor presets for the simulated VL53L5CX (noise a + b*d, zone dropout, ghost returns, per-zone offset).
+# typical: datasheet-consistent (4x4, grey floor, indoors); pessimistic: dark floor / daylight through
+# the garage door (DS13754 Table 21 gives up to +/-8-11 % at 2.7 sigma in 5 klx).
+NOISE = {
+    "ideal": dict(tof_noise_a_m=0.003, tof_noise_b=0.0, tof_dropout=0.0, tof_outlier=0.0, bias=False),
+    "typical": dict(tof_noise_a_m=0.002, tof_noise_b=0.010, tof_dropout=0.03, tof_outlier=0.002, bias=True),
+    "pessimistic": dict(tof_noise_a_m=0.003, tof_noise_b=0.025, tof_dropout=0.08, tof_outlier=0.005, bias=True),
+}
+
+
 @dataclass
 class RunResult:
     scenario: str
@@ -53,6 +63,8 @@ class RunResult:
     bumps: int
     unreachable_flagged: int
     missed: List[dict] = field(default_factory=list)
+    noise: str = "typical"
+    verify_unknown: int = 0    # arm picks rejected as "could not verify" (cost: a retry)
 
     @property
     def recall(self) -> float:
@@ -117,11 +129,13 @@ def _score(sc, picked_by: Sequence[Optional[str]], mission, bumps: int, state: s
         false_claims=false_claims, ghosts=ghosts, bumps=bumps,
         unreachable_flagged=sum(1 for e in mission.events if e["event"] == "unreachable"),
         missed=missed,
+        verify_unknown=sum(1 for e in mission.events if e["event"] == "pick_failed"
+                           and e.get("reason") == "could not verify the spot is empty"),
     )
 
 
 def run_py(difficulty: str, seed: int, arm: bool = True, pose_error_m: float = 0.0, max_time_s: float = 3600.0,
-           verbose: bool = False) -> RunResult:
+           verbose: bool = False, noise: str = "typical") -> RunResult:
     from dock_server.mission.pickup_mission import PickupMission
     from dock_server.perception.tof_scanner import ToFScanProcessor
     from dock_server.semantic.world_model import FloorSemanticMap
@@ -129,23 +143,33 @@ def run_py(difficulty: str, seed: int, arm: bool = True, pose_error_m: float = 0
     from dock_server.sim.scenarios import coverage_waypoints, garage_scenario
 
     sc = garage_scenario(seed, difficulty)
-    world = PickupWorld.from_scenario(sc, pose_error_m=pose_error_m, seed=seed)
-    mission = PickupMission(world, FloorSemanticMap(), ToFScanProcessor(world.geom),
+    preset = dict(NOISE[noise])
+    bias = preset.pop("bias")
+    world = PickupWorld.from_scenario(sc, pose_error_m=pose_error_m, seed=seed, **preset)
+    geom = world.geom
+    if bias:   # a real unit has per-zone offsets: calibrate on bare floor first, as an operator would
+        from dock_server.sim.pickup_world import calibrate_world_tof, random_zone_bias
+        world.tof_zone_bias_m = random_zone_bias(len(world.geom.zone_beams), seed=seed)
+        geom, _ = calibrate_world_tof(world)
+    mission = PickupMission(world, FloorSemanticMap(), ToFScanProcessor(geom),
                             arm=SimArm(world) if arm else None, explore_waypoints=coverage_waypoints(sc),
                             bounds=sc.bounds, static_boxes=sc.boxes,
                             on_event=(lambda e: print(json.dumps(e))) if verbose else None)
     t0 = time.time()
     rep = mission.run(max_time_s)
-    return _score(sc, [o.picked_by for o in sc.objects], mission, world.bumps, rep["state"], rep["elapsed_s"],
-                  time.time() - t0, "py", difficulty, seed, [o.picked_at for o in sc.objects])
+    r = _score(sc, [o.picked_by for o in sc.objects], mission, world.bumps, rep["state"], rep["elapsed_s"],
+               time.time() - t0, "py", difficulty, seed, [o.picked_at for o in sc.objects])
+    r.noise = noise
+    return r
 
 
 def run_gz(difficulty: str, seed: int, arm: bool = True, pose_error_m: float = 0.0, max_time_s: float = 3600.0,
-           verbose: bool = False, gui: bool = False) -> RunResult:
+           verbose: bool = False, gui: bool = False, noise: str = "typical") -> RunResult:
     from dock_server.mission.pickup_mission import PickupConfig, PickupMission
     from dock_server.perception.tof_scanner import ToFGeometry, ToFScanProcessor
     from dock_server.semantic.world_model import FloorSemanticMap
     from dock_server.sim.gz_rover_io import GzArm, GzProcess, GzRoverIO
+    from dock_server.sim.pickup_world import random_zone_bias
     from dock_server.sim.scenarios import coverage_waypoints, garage_scenario
     from sim_gz.build_world import DEFAULT_WORLD, scenario_dict, write_world
 
@@ -159,27 +183,36 @@ def run_gz(difficulty: str, seed: int, arm: bool = True, pose_error_m: float = 0
     scen = scenario_dict(sc.objects, sc.rover_pose, sc.bounds)
     scen["occlusion_zones"] = sc.occlusion_zones
     cfg = PickupConfig()
+    preset = dict(NOISE[noise])
+    bias = random_zone_bias(16, seed=seed) if preset.pop("bias") else ()
+    geom = ToFGeometry()
+    if bias:   # same sensor model in the bridge; calibrate it on a bare floor (pure-Python, same model)
+        from dock_server.sim.pickup_world import PickupWorld, calibrate_world_tof
+        geom, _ = calibrate_world_tof(PickupWorld(objects=[], geom=geom, tof_zone_bias_m=bias, **preset))
     t0 = time.time()
     with GzProcess(sdf, gui=gui, log=sdf.with_suffix(".log")):
-        io = GzRoverIO(scen, pose_error_m=pose_error_m, seed=seed)
+        io = GzRoverIO(scen, pose_error_m=pose_error_m, seed=seed, tof_zone_bias_m=bias, **preset)
         io.wait_ready()
         manip = GzArm(io, cfg.arm_taught_xy) if arm else None
-        mission = PickupMission(io, FloorSemanticMap(), ToFScanProcessor(ToFGeometry()), arm=manip, cfg=cfg,
+        mission = PickupMission(io, FloorSemanticMap(), ToFScanProcessor(geom), arm=manip, cfg=cfg,
                                 explore_waypoints=coverage_waypoints(sc), bounds=sc.bounds, static_boxes=sc.boxes,
                                 on_event=(lambda e: print(json.dumps(e), flush=True)) if verbose else None)
         rep = mission.run(max_time_s)
         bumps = io.bumps
     picked_by = [io.picked.get(o["name"]) for o in scen["objects"]]
     picked_at = [io.picked_at.get(o["name"]) for o in scen["objects"]]
-    return _score(sc, picked_by, mission, bumps, rep["state"], rep["elapsed_s"], time.time() - t0, "gz",
-                  difficulty, seed, picked_at)
+    r = _score(sc, picked_by, mission, bumps, rep["state"], rep["elapsed_s"], time.time() - t0, "gz",
+               difficulty, seed, picked_at)
+    r.noise = noise
+    return r
 
 
 def _job(args):
-    backend, difficulty, seed, arm, pose_error, max_time = args
-    fn = run_py if backend == "py" else run_gz
+    backend, difficulty, seed, arm, pose_error, max_time, noise = args
     try:
-        return fn(difficulty, seed, arm, pose_error, max_time)
+        if backend == "py":
+            return run_py(difficulty, seed, arm, pose_error, max_time, noise=noise)
+        return run_gz(difficulty, seed, arm, pose_error, max_time, noise=noise)
     except Exception as exc:  # noqa: BLE001 - a crash is a result too
         import traceback
         return {"scenario": f"garage_{difficulty}_{seed}", "error": repr(exc), "trace": traceback.format_exc()}
@@ -204,6 +237,7 @@ def summarize(results: List[RunResult]) -> Dict[str, dict]:
             ghosts=sum(r.ghosts for r in rs),
             bumps=sum(r.bumps for r in rs),
             too_big_touched=sum(r.too_big_touched for r in rs),
+            verify_unknown=sum(r.verify_unknown for r in rs),
             bonus_picks=sum(r.picked_bonus for r in rs),
             sim_min_median=round(statistics.median(r.sim_s for r in rs) / 60, 1),
             missed_by_tag=dict(Counter(m["tag"] for r in rs for m in r.missed)),
@@ -212,11 +246,11 @@ def summarize(results: List[RunResult]) -> Dict[str, dict]:
 
 
 def markdown(summary: Dict[str, dict], results: List[RunResult], crashes: List[dict]) -> str:
-    lines = ["| difficulty | runs | done | recall | worst run | drum | arm | wrong tool | false claims | ghosts | bumps | median sim min |",
-             "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    lines = ["| difficulty | runs | done | recall | worst run | drum | arm | wrong tool | false claims | ghosts | bumps | unverified grasps | median sim min |",
+             "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for d, s in summary.items():
         lines.append(f"| {d} | {s['runs']} | {s['done']} | {s['recall']:.1%} | {s['recall_min']:.1%} | {s['drum']} | {s['arm']} | "
-                     f"{s['wrong_tool']} | {s['false_claims']} | {s['ghosts']} | {s['bumps']} | {s['sim_min_median']} |")
+                     f"{s['wrong_tool']} | {s['false_claims']} | {s['ghosts']} | {s['bumps']} | {s['verify_unknown']} | {s['sim_min_median']} |")
     lines.append("")
     for d, s in summary.items():
         if s["missed_by_tag"]:
@@ -245,6 +279,9 @@ def main(argv=None) -> int:
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--no-arm", action="store_true")
     ap.add_argument("--pose-error", type=float, default=0.0)
+    ap.add_argument("--noise", choices=sorted(NOISE), default="typical",
+                    help="simulated ToF: ideal (old 3 mm model), typical (VL53L5CX datasheet-consistent, "
+                         "per-zone offsets calibrated out), pessimistic (dark floor / daylight)")
     ap.add_argument("--max-time", type=float, default=3600.0)
     ap.add_argument("--out", default=None, help="write full JSON results here")
     ap.add_argument("--md", default=None, help="write a markdown summary here")
@@ -253,11 +290,13 @@ def main(argv=None) -> int:
     ap.add_argument("-v", "--verbose", action="store_true", help="single run: print mission events")
     args = ap.parse_args(argv)
 
-    jobs = [(args.backend, d, s, not args.no_arm, args.pose_error, args.max_time)
+    jobs = [(args.backend, d, s, not args.no_arm, args.pose_error, args.max_time, args.noise)
             for d in args.difficulty.split(",") for s in _parse_seeds(args.seeds)]
     if args.verbose and len(jobs) == 1:
-        fn = run_py if args.backend == "py" else run_gz
-        raw = [fn(jobs[0][1], jobs[0][2], jobs[0][3], jobs[0][4], jobs[0][5], verbose=True)]
+        if args.backend == "py":
+            raw = [run_py(jobs[0][1], jobs[0][2], jobs[0][3], jobs[0][4], jobs[0][5], verbose=True, noise=args.noise)]
+        else:
+            raw = [run_gz(jobs[0][1], jobs[0][2], jobs[0][3], jobs[0][4], jobs[0][5], verbose=True, noise=args.noise)]
     elif args.jobs > 1 and len(jobs) > 1:
         # one task per worker process (a crashed / OOM-killed worker cannot take others with it);
         # results stream to --stream as they finish so a long sweep keeps its partial results
