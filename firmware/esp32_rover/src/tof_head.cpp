@@ -18,6 +18,7 @@ static constexpr uint8_t PIN_I2C1_SDA   = 38;
 static constexpr uint8_t PIN_I2C1_SCL   = 39;
 static constexpr uint8_t PIN_HEAD_IN1   = 40;  // DRV8833 AIN1
 static constexpr uint8_t PIN_HEAD_IN2   = 41;  // DRV8833 AIN2
+static constexpr uint32_t HEAD_PWM_HZ  = 20000;  // DRV8833 PWM (max 50 kHz)
 static constexpr uint8_t PIN_TOF_LPN    = 42;  // VL53L5CX LPn (low = sensor off)
 static constexpr uint8_t AS5600_ADDR    = 0x36;
 static constexpr uint16_t TOF_UDP_PORT  = 5010;
@@ -126,6 +127,14 @@ bool tof_head_init(const char* dock_ip) {
     s_udp.begin(TOF_UDP_PORT);
     pinMode(PIN_HEAD_IN1, OUTPUT);
     pinMode(PIN_HEAD_IN2, OUTPUT);
+    // 20 kHz PWM: the N20's L/R is 0.125 ms, so the core's 1 kHz default gives ~20x the current ripple
+    // and an audible whine (hardware/tof_head/spice/head_motor.cir: 70 mA p-p at 20 kHz, d = 0.5).
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
+    analogWriteFrequency(PIN_HEAD_IN1, HEAD_PWM_HZ);
+    analogWriteFrequency(PIN_HEAD_IN2, HEAD_PWM_HZ);
+#else
+    analogWriteFrequency(HEAD_PWM_HZ);   // core 2.x: one setting for all analogWrite pins (TB6612 is fine to 100 kHz)
+#endif
     head_drive(0);
     pinMode(PIN_TOF_LPN, OUTPUT);
     digitalWrite(PIN_TOF_LPN, HIGH);

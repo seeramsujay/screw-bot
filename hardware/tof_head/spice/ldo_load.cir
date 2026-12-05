@@ -1,0 +1,58 @@
+* 3V3 rail for the ToF head: 5 V UBEC -> J1 cable -> AP2112K-3.3 -> J2 cable (rotating loop) -> VL53L5CX
+* Load: VL53L5CX AVDD+IOVDD 10 mA idle -> 130 mA (firmware upload / ranging peak, DS13754 Table 9:
+*       AVDD 50 mA + IOVDD 80 mA max) with 1 us edges, plus AS5600 6.5 mA on the base board.
+* AP2112K macromodel (behavioural): 3.3 V reference, error amp GBW ~ 300 kHz single pole, 0.25 V
+* dropout at 600 mA (Rdo ~0.42 ohm), output stage limited to Vin - I*Rdo.  Stable with 1 uF ceramic.
+* Cables: J1 30 cm 28 AWG (0.21 ohm/m), J2 15 cm 32 AWG silicone (0.53 ohm/m) each way, 0.5 uH/m.
+* Spec at the sensor pins: AVDD >= 3.0 V at all times (DS13754: 3.0..3.6 V in the 3V3 configuration).
+.param VIN=5.0
+VUBEC ubec 0 PWL(0 0 50u {VIN})
+* UBEC ripple: 20 mV p-p at 300 kHz (switching) on top
+Vrip ubec u5 SIN(0 10m 300k)
+Rj1a u5 j1a {0.21*0.3}
+Lj1a j1a v5 {0.5u*0.3}
+* return conductor folded in series (same R) to keep a single ground
+Rj1b v5 v5b {0.21*0.3}
+Cin v5b 0 1u
+Cin2 v5b 0 10u
+* --- LDO ---
+Vref ref 0 3.3
+* error amp: gain 1000, pole at 300 Hz -> GBW 300 kHz
+Bea ea0 0 V = max(-0.5, min(6, 1000*(v(ref) - v(fb))))
+Rea ea0 ea 1k
+Cea ea 0 {1/(2*3.14159*1k*300)}
+* output: limited by the dropout of the pass device
+* pass device: cannot pull above its input; Rdo = 0.42 ohm gives the 0.25 V @ 600 mA dropout
+Bpass ldo_int 0 V = max(0, min(v(ea), v(v5b)))
+Ro ldo_int ldo_o 0.42
+Vsns ldo_o v3 0
+Rfb v3 fb 1
+Rfbg fb 0 1meg
+Cout v3 0 1u
+Rcesr v3 co2 10m
+Cout2 co2 0 10u
+* AS5600 on the base board
+Ias v3 0 6.5m
+* --- J2 to the head (both conductors) ---
+Rj2a v3 j2a {0.53*0.15}
+Lj2a j2a h3 {0.5u*0.15}
+Rj2b hgnd 0 {0.53*0.15}
+* head decoupling: 4.7 uF AVDD + 100 nF IOVDD (same 3V3 net on the head PCB)
+Ch1 h3 hgnd 4.7u
+Ch2 h3 hgnd 0.1u
+Iload h3 hgnd PWL(0 0 200u 0 201u 10m 1m 10m 1.001m 130m 1.5m 130m 1.501m 10m 2m 10m 2.001m 130m 2.5m 130m 2.501m 10m 3m 10m)
+.options method=gear
+.tran 0.1u 3m
+.control
+run
+let vsens = v(h3) - v(hgnd)
+meas tran v3_dc avg v(v3) from=0.6m to=0.9m
+meas tran vs_idle avg vsens from=0.6m to=0.9m
+meas tran vs_min min vsens from=0.5m to=3m
+meas tran vs_max max vsens from=0.5m to=3m
+meas tran vs_load avg vsens from=1.3m to=1.45m
+meas tran v5_min min v(v5b) from=0.5m to=3m
+let droop_mv = (vs_idle - vs_min)*1000
+echo "RESULT ldo_out=$&v3_dc sensor_idle=$&vs_idle sensor_min=$&vs_min sensor_max=$&vs_max sensor_at_130mA=$&vs_load droop_mv=$&droop_mv ldo_in_min=$&v5_min"
+.endc
+.end

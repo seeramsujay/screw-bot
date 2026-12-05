@@ -1,0 +1,8 @@
+(sym_lib_table
+	(version 7)
+	(lib (name "C100N") (type "KiCad") (uri "${KIPRJMOD}/parts/C100N/C100N.kicad_sym") (options "") (descr ""))
+	(lib (name "C4U7") (type "KiCad") (uri "${KIPRJMOD}/parts/C4U7/C4U7.kicad_sym") (options "") (descr ""))
+	(lib (name "JSH6") (type "KiCad") (uri "${KIPRJMOD}/parts/JSH6/JSH6.kicad_sym") (options "") (descr ""))
+	(lib (name "R47K") (type "KiCad") (uri "${KIPRJMOD}/parts/R47K/R47K.kicad_sym") (options "") (descr ""))
+	(lib (name "VL53L5CX") (type "KiCad") (uri "${KIPRJMOD}/parts/VL53L5CX/VL53L5CX.kicad_sym") (options "") (descr ""))
+)

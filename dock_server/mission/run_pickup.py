@@ -34,16 +34,22 @@ from dock_server.semantic.world_model import FloorSemanticMap
 
 def tof_geometry_from_config(rover_cfg: Dict[str, Any], with_calibration: bool = True) -> ToFGeometry:
     """rover_params.yaml `tof:`, overlaid with config/tof_calibration.yaml (per-zone offsets and the
-    measured noise model) when the floor calibration has been run."""
+    measured noise model) when the floor calibration has been run, plus the drum self-occlusion mask."""
     t = dict(rover_cfg.get("tof", {}))
     if with_calibration:
         from dock_server.config_loader import CONFIG_DIR, load_yaml
         cal_path = CONFIG_DIR / "tof_calibration.yaml"
         if cal_path.exists():
             t.update(load_yaml(cal_path))
-    fields = {k: v for k, v in t.items() if k in ToFGeometry.__dataclass_fields__}
+    fields = {k: v for k, v in t.items() if k in ToFGeometry.__dataclass_fields__ and k != "self_occlusion"}
     if "zone_offset_m" in fields:
         fields["zone_offset_m"] = tuple(float(v) for v in fields["zone_offset_m"])
+    # zones that see the rover's own drum/deck (CAD ray-cast, hardware/tof_head/cad): dropped by the scanner.
+    # `tof: self_occlusion: false` turns it off (e.g. for a head mounted somewhere else).
+    if t.get("self_occlusion", True):
+        from dock_server.perception.tof_occlusion import DEFAULT_PATH, SelfOcclusion
+        if DEFAULT_PATH.exists():
+            fields["self_occlusion"] = SelfOcclusion.load(DEFAULT_PATH)
     return ToFGeometry(**fields)
 
 
@@ -67,6 +73,7 @@ def run_sim(arm: bool, seed: int, max_time_s: float, verbose: bool) -> Dict[str,
     cfgs = load_all_configs()
     world = demo_world(seed)
     world.geom = tof_geometry_from_config(cfgs["rover"])
+    world.self_occlusion = world.geom.self_occlusion     # the drum shadows the real head: model it in the sim too
     mission = PickupMission(
         io=world,
         world=FloorSemanticMap(),

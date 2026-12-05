@@ -1,0 +1,25 @@
+import is_atomic_part
+import has_designator_prefix
+import has_part_picked
+
+component VL53L5CX_package:
+    trait is_atomic_part<manufacturer="STMicroelectronics", partnumber="VL53L5CXV0GC/1", footprint="VL53L5CX.kicad_mod", symbol="VL53L5CX.kicad_sym">
+    trait has_designator_prefix<prefix="U">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="NA", manufacturer="STMicroelectronics", partno="VL53L5CXV0GC/1">
+    signal I2C_RST ~ pin A1
+    signal GND ~ pin C1
+    GND ~ pin A2
+    signal GPIO1 ~ pin C2
+    signal INT ~ pin A3
+    signal SDA ~ pin C3
+    signal IOVDD ~ pin A4
+    signal SCL ~ pin C4
+    signal LPN ~ pin A5
+    pin C5
+    GND ~ pin A6
+    GND ~ pin C6
+    GND ~ pin A7
+    GND ~ pin C7
+    signal AVDD ~ pin B1
+    AVDD ~ pin B7
+    GND ~ pin B4

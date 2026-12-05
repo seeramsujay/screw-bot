@@ -1,0 +1,98 @@
+{
+  "parts": {
+    "chin": {
+      "bbox": [
+        44.0,
+        56.0,
+        27.0
+      ],
+      "volume_mm3": 16379.9,
+      "faces": 42
+    },
+    "yoke": {
+      "bbox": [
+        27.11,
+        26.99,
+        44.01
+      ],
+      "volume_mm3": 4974.6,
+      "faces": 647
+    },
+    "pinion": {
+      "bbox": [
+        12.9,
+        12.32,
+        5.0
+      ],
+      "volume_mm3": 404.1,
+      "faces": 244
+    },
+    "magnet_cup": {
+      "bbox": [
+        8.0,
+        8.0,
+        2.6
+      ],
+      "volume_mm3": 57.1,
+      "faces": 6
+    }
+  },
+  "interference": {
+    "angles": 55,
+    "collisions": {}
+  },
+  "clearance": {
+    "head_gear_to_drum_mm": 3.58
+  },
+  "field_of_view": {
+    "rays": 22000,
+    "own_hardware_blocked": 0,
+    "rover_occlusion_worst_zone_fraction": 1.0,
+    "head_angles_with_a_zone_25pct_occluded": [
+      -135.0,
+      135.0
+    ]
+  },
+  "geometry": {
+    "centre_distance_mm": 18.0,
+    "motor_offset_mm": 18.0,
+    "head_gear_od_mm": 27.1,
+    "pinion_od_mm": 12.9,
+    "top_of_head_mm": 82.0,
+    "height_cap_mm": 98.0,
+    "lowest_point_mm": 10.0,
+    "ground_clearance_rover_mm": 6.0,
+    "optical_centre_mm": [
+      154.45,
+      0.0,
+      69.48
+    ],
+    "as5600_magnet_gap_mm": 1.05
+  },
+  "rotating_mass": {
+    "mass_g": 10.04,
+    "com_mm": [
+      150.23,
+      -0.05,
+      51.03
+    ],
+    "izz_about_axis_kg_mm2": 0.3848,
+    "izz_kg_m2": 3.848140420466043e-07,
+    "reversal": {
+      "rate_deg_s": 180.0,
+      "t_rev_s": 0.05,
+      "alpha_rad_s2": 125.7,
+      "torque_at_head_Nm": 4.835715869967223e-05,
+      "gear_ratio": 2.6,
+      "gear_efficiency": 0.8,
+      "rotor_inertia_kg_m2": 8e-09,
+      "rotor_reflected_to_head_kg_m2": 0.0005408,
+      "torque_at_motor_Nm": 0.0002616129951185731,
+      "torque_rotor_share": 0.9991,
+      "motor_torque_at_ITRIP_Nm": 0.0007040000000000001,
+      "reversal_time_at_ITRIP_s": 0.0186,
+      "note": "SPICE (spice/head_motor.cir): 0 -> -180 deg/s in 16.6 ms at the 0.40 A limit"
+    },
+    "max_head_speed_deg_s_at_300rpm": 692.3
+  }
+}

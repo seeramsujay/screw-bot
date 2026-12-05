@@ -1,0 +1,6 @@
+Designator,Quantity,Description,Footprint,Manufacturer,MPN,LCSC Part #
+"C1, C3",2,CAP 100nF 50V X7R 0603,C100N,Samsung Electro-Mechanics,CL10B104KB8NNNC,C1591
+C2,1,CAP 4.7uF 16V X5R 0603,C4U7,Samsung Electro-Mechanics,CL10A475KO8NNNC,C19666
+J1,1,JST SH 6-pin 1.0mm right-angle SMD,JSH6,JST,SM06B-SRSS-TB(LF)(SN),
+"R1, R2, R3, R4",4,RES 47k 1% 0603,R47K,UNI-ROYAL,0603WAF4702T5E,C25819
+U1,1,8x8 multizone ToF sensor LGA16 6.4x3.0,VL53L5CX,STMicroelectronics,VL53L5CXV0GC/1,

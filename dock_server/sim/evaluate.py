@@ -135,7 +135,7 @@ def _score(sc, picked_by: Sequence[Optional[str]], mission, bumps: int, state: s
 
 
 def run_py(difficulty: str, seed: int, arm: bool = True, pose_error_m: float = 0.0, max_time_s: float = 3600.0,
-           verbose: bool = False, noise: str = "typical") -> RunResult:
+           verbose: bool = False, noise: str = "typical", self_occlusion: bool = True) -> RunResult:
     from dock_server.mission.pickup_mission import PickupMission
     from dock_server.perception.tof_scanner import ToFScanProcessor
     from dock_server.semantic.world_model import FloorSemanticMap
@@ -146,6 +146,12 @@ def run_py(difficulty: str, seed: int, arm: bool = True, pose_error_m: float = 0
     preset = dict(NOISE[noise])
     bias = preset.pop("bias")
     world = PickupWorld.from_scenario(sc, pose_error_m=pose_error_m, seed=seed, **preset)
+    if self_occlusion:   # the real head sees the rover's drum past ~+/-80 deg (CAD ray-cast mask)
+        from dataclasses import replace
+
+        from dock_server.perception.tof_occlusion import SelfOcclusion
+        world.self_occlusion = SelfOcclusion.load()
+        world.geom = replace(world.geom, self_occlusion=world.self_occlusion)
     geom = world.geom
     if bias:   # a real unit has per-zone offsets: calibrate on bare floor first, as an operator would
         from dock_server.sim.pickup_world import calibrate_world_tof, random_zone_bias
@@ -208,10 +214,10 @@ def run_gz(difficulty: str, seed: int, arm: bool = True, pose_error_m: float = 0
 
 
 def _job(args):
-    backend, difficulty, seed, arm, pose_error, max_time, noise = args
+    backend, difficulty, seed, arm, pose_error, max_time, noise, occl = args
     try:
         if backend == "py":
-            return run_py(difficulty, seed, arm, pose_error, max_time, noise=noise)
+            return run_py(difficulty, seed, arm, pose_error, max_time, noise=noise, self_occlusion=occl)
         return run_gz(difficulty, seed, arm, pose_error, max_time, noise=noise)
     except Exception as exc:  # noqa: BLE001 - a crash is a result too
         import traceback
@@ -282,6 +288,8 @@ def main(argv=None) -> int:
     ap.add_argument("--noise", choices=sorted(NOISE), default="typical",
                     help="simulated ToF: ideal (old 3 mm model), typical (VL53L5CX datasheet-consistent, "
                          "per-zone offsets calibrated out), pessimistic (dark floor / daylight)")
+    ap.add_argument("--no-self-occlusion", action="store_true",
+                    help="py backend: ignore the drum/deck shadowing the head's view past ~+/-80 deg (CAD mask)")
     ap.add_argument("--max-time", type=float, default=3600.0)
     ap.add_argument("--out", default=None, help="write full JSON results here")
     ap.add_argument("--md", default=None, help="write a markdown summary here")
@@ -290,11 +298,12 @@ def main(argv=None) -> int:
     ap.add_argument("-v", "--verbose", action="store_true", help="single run: print mission events")
     args = ap.parse_args(argv)
 
-    jobs = [(args.backend, d, s, not args.no_arm, args.pose_error, args.max_time, args.noise)
+    jobs = [(args.backend, d, s, not args.no_arm, args.pose_error, args.max_time, args.noise, not args.no_self_occlusion)
             for d in args.difficulty.split(",") for s in _parse_seeds(args.seeds)]
     if args.verbose and len(jobs) == 1:
         if args.backend == "py":
-            raw = [run_py(jobs[0][1], jobs[0][2], jobs[0][3], jobs[0][4], jobs[0][5], verbose=True, noise=args.noise)]
+            raw = [run_py(jobs[0][1], jobs[0][2], jobs[0][3], jobs[0][4], jobs[0][5], verbose=True, noise=args.noise,
+                          self_occlusion=not args.no_self_occlusion)]
         else:
             raw = [run_gz(jobs[0][1], jobs[0][2], jobs[0][3], jobs[0][4], jobs[0][5], verbose=True, noise=args.noise)]
     elif args.jobs > 1 and len(jobs) > 1:

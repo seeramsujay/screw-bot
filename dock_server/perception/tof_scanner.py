@@ -23,6 +23,7 @@ from typing import Callable, List, Optional, Tuple
 import numpy as np
 
 from dock_server.comms.udp_protocol import ToFFramePacket
+from dock_server.perception.tof_occlusion import SelfOcclusion
 
 Pose = Tuple[float, float, float]  # x_m, y_m, theta_rad (world)
 
@@ -55,6 +56,8 @@ class ToFGeometry:
     # Per-zone range offsets (m), subtracted from every reading. ST quotes no per-zone bias; bench units show
     # 18-30 mm offsets and a ~15 min thermal warm-up drift. Measured on bare floor by the calibration tool.
     zone_offset_m: Tuple[float, ...] = ()
+    # Zones that see the rover's own drum/deck at some head angles (from the CAD, see tof_occlusion.py).
+    self_occlusion: Optional[SelfOcclusion] = None
 
     def range_sigma(self, d_m: float) -> float:
         return self.noise_a_m + self.noise_b * d_m
@@ -92,6 +95,19 @@ class ToFGeometry:
             xp, zp = x * ct + z * st, -x * st + z * ct   # pitch down by tilt about +y
             beams.append((math.atan2(y, xp), math.atan2(-zp, math.hypot(xp, y))))
         return tuple(beams)
+
+    def physical_zone(self, idx: int) -> int:
+        """Data index -> physical zone (row-major, row 0 top, col 0 left), undoing flip_rows/cols."""
+        g = self.zone_grid
+        r, c = divmod(idx, g)
+        if self.flip_rows:
+            r = g - 1 - r
+        if self.flip_cols:
+            c = g - 1 - c
+        return r * g + c
+
+    def zone_occluded(self, head_deg: float, idx: int) -> bool:
+        return self.self_occlusion is not None and self.self_occlusion.occluded(head_deg, self.physical_zone(idx))
 
     def body_contains(self, rx: float, ry: float, margin: float = 0.02) -> bool:
         """True if a rover-frame point lies on the rover itself (self-hits from the head)."""
@@ -238,8 +254,11 @@ class ToFScanProcessor:
         sy = py + s * g.mount_x_m + c * g.mount_y_m
         out = []
         offsets = g.zone_offset_m if len(g.zone_offset_m) == len(beams) else None
+        head_deg = math.degrees(head)
         for k, ((az, dep), mm) in enumerate(zip(beams, frame.zones_mm)):
             if mm == 0:
+                continue
+            if g.zone_occluded(head_deg, k):   # looking at the rover's own drum/deck
                 continue
             d = mm * 1e-3 - (offsets[k] if offsets else 0.0)
             if d < g.min_range_m or d > g.max_range_m:

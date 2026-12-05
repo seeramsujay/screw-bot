@@ -1,0 +1,9 @@
+import is_atomic_part
+import has_designator_prefix
+import has_part_picked
+
+component TP_package:
+    trait is_atomic_part<manufacturer="Test point", partnumber="TESTPOINT-PAD-1.0", footprint="TP.kicad_mod", symbol="TP.kicad_sym">
+    trait has_designator_prefix<prefix="TP">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="NA", manufacturer="Test point", partno="TESTPOINT-PAD-1.0">
+    signal TP ~ pin 1

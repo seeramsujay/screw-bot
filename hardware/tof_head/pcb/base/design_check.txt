@@ -1,0 +1,9 @@
+TB-01 met | VM=VMOT BIN1/BIN2/BISEN=GND/GND/GND AOUT=MOT_A/MOT_B
+TB-02 met | Rsense 0805W8F500LT5E (0.5 ohm -> 0.40 A); VCP CL10B103KB8NNNC; VINT CL10A225KO8NNNC; VM caps ['CL31A226KAHNNNE', 'CL10B104KB8NNNC']
+TB-03 met | nSLEEP pull-up 0603WAF1002T5E, nFAULT pull-up 0603WAF1002T5E + test pad
+TB-04 met | VDD5V=V3V3 VDD3V3=V3V3 DIR=GND caps=['CL10A105KB8NNNC', 'CL10B104KB8NNNC']
+TB-05 met | in caps ['CL10A105KB8NNNC', 'CL21A106KAYNNNE'], out caps ['CL10A105KB8NNNC', 'CL21A106KAYNNNE']
+TB-06 met | pull-ups {'SDA': ['0603WAF1001T5E'], 'SCL': ['0603WAF1001T5E']}
+TB-07 met | {'j_mcu': ['VMOT', 'GND', 'V5', 'GND', 'SDA', 'SCL', 'IN1', 'IN2', 'LPN', 'INT'], 'j_head': ['V3V3', 'GND', 'SDA', 'SCL', 'LPN', 'INT'], 'j_motor': ['MOT_A', 'MOT_B']}
+TB-08 met | AS5600 at (20.00, 10.00); board 40.0 x 20.0 mm (tunnel 20.4 mm)
+base: 8/8 design requirements met

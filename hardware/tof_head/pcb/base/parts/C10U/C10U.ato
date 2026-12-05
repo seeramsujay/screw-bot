@@ -1,0 +1,10 @@
+import is_atomic_part
+import has_designator_prefix
+import has_part_picked
+
+component C10U_package:
+    trait is_atomic_part<manufacturer="Samsung Electro-Mechanics", partnumber="CL21A106KAYNNNE", footprint="C10U.kicad_mod", symbol="C10U.kicad_sym">
+    trait has_designator_prefix<prefix="C">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C15850", manufacturer="Samsung Electro-Mechanics", partno="CL21A106KAYNNNE">
+    signal p1 ~ pin 1
+    signal p2 ~ pin 2

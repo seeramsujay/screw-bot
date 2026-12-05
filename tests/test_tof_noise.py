@@ -114,6 +114,8 @@ def test_calibration_file_overrides_config(tmp_path, monkeypatch):
     g = tof_geometry_from_config({"tof": {"tilt_deg": 12.0}})
     assert g.zone_offset_m == tuple([0.02] * 16) and g.noise_a_m == 0.004 and g.noise_b == 0.02
     assert tof_geometry_from_config({"tof": {}}, with_calibration=False).zone_offset_m == ()
+    assert g.self_occlusion is not None                                          # CAD mask loaded by default
+    assert tof_geometry_from_config({"tof": {"self_occlusion": False}}).self_occlusion is None
 
 
 def test_offsets_are_applied_to_readings():
@@ -126,3 +128,24 @@ def test_offsets_are_applied_to_readings():
             proc.add_frame(pkt, t, q)
     deficits = [h.deficit_m for h in proc.hits if not math.isnan(h.deficit_m)]
     assert abs(sum(deficits) / len(deficits)) < 0.002   # offset removed: bare floor reads as bare floor
+
+
+def test_drum_self_occlusion_is_dropped_not_mapped():
+    """The real drum shadows the head's view past ~+/-80 deg (CAD ray-cast mask). Drum returns must
+    never become floor objects, and the forward sector must stay fully clear."""
+    from dataclasses import replace
+
+    from dock_server.perception.tof_occlusion import SelfOcclusion
+
+    occ = SelfOcclusion.load()
+    assert all(not occ.occluded(a, k) for a in range(-60, 61, 5) for k in range(16))   # forward sector clear
+    assert sum(occ.occluded(135.0, k) for k in range(16)) >= 10                          # looking back: mostly drum
+    w = PickupWorld(objects=[], self_occlusion=occ, tof_dropout=0, tof_outlier=0)
+    g = replace(w.geom, self_occlusion=occ)
+    proc = ToFScanProcessor(g)
+    while not proc.sweep_complete:      # one full -135..+135 sweep on bare floor
+        w.step()
+        for pkt, t, q in w.poll_tof():
+            proc.add_frame(pkt, t, q)
+    assert proc.hits                                   # the clear sector still sees floor
+    assert not [h for h in proc.hits if h.is_object]   # the drum never shows up as an object

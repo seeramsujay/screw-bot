@@ -1,0 +1,10 @@
+import is_atomic_part
+import has_designator_prefix
+import has_part_picked
+
+component C4U7_package:
+    trait is_atomic_part<manufacturer="Samsung Electro-Mechanics", partnumber="CL10A475KO8NNNC", footprint="C4U7.kicad_mod", symbol="C4U7.kicad_sym">
+    trait has_designator_prefix<prefix="C">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C19666", manufacturer="Samsung Electro-Mechanics", partno="CL10A475KO8NNNC">
+    signal p1 ~ pin 1
+    signal p2 ~ pin 2

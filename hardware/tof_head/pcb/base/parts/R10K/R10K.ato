@@ -1,0 +1,10 @@
+import is_atomic_part
+import has_designator_prefix
+import has_part_picked
+
+component R10K_package:
+    trait is_atomic_part<manufacturer="UNI-ROYAL", partnumber="0603WAF1002T5E", footprint="R10K.kicad_mod", symbol="R10K.kicad_sym">
+    trait has_designator_prefix<prefix="R">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C25804", manufacturer="UNI-ROYAL", partno="0603WAF1002T5E">
+    signal p1 ~ pin 1
+    signal p2 ~ pin 2

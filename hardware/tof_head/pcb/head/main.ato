@@ -1,0 +1,55 @@
+import Electrical
+from "parts/C100N/C100N.ato" import C100N_package
+from "parts/C4U7/C4U7.ato" import C4U7_package
+from "parts/JSH6/JSH6.ato" import JSH6_package
+from "parts/R47K/R47K.ato" import R47K_package
+from "parts/VL53L5CX/VL53L5CX.ato" import VL53L5CX_package
+
+module App:
+    """TOF-HEAD: VL53L5CX on the rotating yoke, JST-SH6 to the base board"""
+    n_gnd = new Electrical
+    n_gpio1 = new Electrical
+    n_i2c_rst = new Electrical
+    n_int = new Electrical
+    n_lpn = new Electrical
+    n_scl = new Electrical
+    n_sda = new Electrical
+    n_v3v3 = new Electrical
+    u_tof = new VL53L5CX_package
+    u_tof.I2C_RST ~ n_i2c_rst
+    u_tof.GND ~ n_gnd
+    u_tof.INT ~ n_int
+    u_tof.IOVDD ~ n_v3v3
+    u_tof.LPN ~ n_lpn
+    u_tof.AVDD ~ n_v3v3
+    u_tof.GPIO1 ~ n_gpio1
+    u_tof.SDA ~ n_sda
+    u_tof.SCL ~ n_scl
+    c_avdd = new C4U7_package
+    c_avdd.p1 ~ n_v3v3
+    c_avdd.p2 ~ n_gnd
+    c_avdd_hf = new C100N_package
+    c_avdd_hf.p1 ~ n_v3v3
+    c_avdd_hf.p2 ~ n_gnd
+    c_iovdd = new C100N_package
+    c_iovdd.p1 ~ n_v3v3
+    c_iovdd.p2 ~ n_gnd
+    r_rst = new R47K_package
+    r_rst.p1 ~ n_i2c_rst
+    r_rst.p2 ~ n_gnd
+    r_int = new R47K_package
+    r_int.p1 ~ n_v3v3
+    r_int.p2 ~ n_int
+    r_lpn = new R47K_package
+    r_lpn.p1 ~ n_v3v3
+    r_lpn.p2 ~ n_lpn
+    r_gpio1 = new R47K_package
+    r_gpio1.p1 ~ n_v3v3
+    r_gpio1.p2 ~ n_gpio1
+    j_base = new JSH6_package
+    j_base.P1 ~ n_v3v3
+    j_base.P2 ~ n_gnd
+    j_base.P3 ~ n_sda
+    j_base.P4 ~ n_scl
+    j_base.P5 ~ n_lpn
+    j_base.P6 ~ n_int

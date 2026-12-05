@@ -1,0 +1,16 @@
+import is_atomic_part
+import has_designator_prefix
+import has_part_picked
+
+component AS5600_package:
+    trait is_atomic_part<manufacturer="ams OSRAM", partnumber="AS5600-ASOM", footprint="AS5600.kicad_mod", symbol="AS5600.kicad_sym">
+    trait has_designator_prefix<prefix="U">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C499485", manufacturer="ams OSRAM", partno="AS5600-ASOM">
+    signal VDD5V ~ pin 1
+    signal VDD3V3 ~ pin 2
+    pin 3
+    signal GND ~ pin 4
+    pin 5
+    signal SDA ~ pin 6
+    signal SCL ~ pin 7
+    signal DIR ~ pin 8

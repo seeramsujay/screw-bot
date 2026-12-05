@@ -1,0 +1,25 @@
+import is_atomic_part
+import has_designator_prefix
+import has_part_picked
+
+component DRV8833_package:
+    trait is_atomic_part<manufacturer="Texas Instruments", partnumber="DRV8833PWPR", footprint="DRV8833.kicad_mod", symbol="DRV8833.kicad_sym">
+    trait has_designator_prefix<prefix="U">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C50506", manufacturer="Texas Instruments", partno="DRV8833PWPR">
+    signal NSLEEP ~ pin 1
+    signal AOUT1 ~ pin 2
+    signal AISEN ~ pin 3
+    signal AOUT2 ~ pin 4
+    signal BOUT2 ~ pin 5
+    signal BISEN ~ pin 6
+    signal BOUT1 ~ pin 7
+    signal NFAULT ~ pin 8
+    signal BIN1 ~ pin 9
+    signal BIN2 ~ pin 10
+    signal VCP ~ pin 11
+    signal VM ~ pin 12
+    signal GND ~ pin 13
+    signal VINT ~ pin 14
+    signal AIN2 ~ pin 15
+    signal AIN1 ~ pin 16
+    GND ~ pin 17

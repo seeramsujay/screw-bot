@@ -16,6 +16,7 @@ from typing import Deque, List, Optional, Tuple
 
 from dock_server.comms.udp_protocol import ToFFramePacket
 from dock_server.manipulation.dume_client import ArmResult, pick_program
+from dock_server.perception.tof_occlusion import SelfOcclusion
 from dock_server.perception.tof_scanner import ToFGeometry
 from dock_server.planning.geometry import StaticBox, footprint, ray_box, rect_hits_box
 
@@ -55,6 +56,7 @@ class PickupWorld:
     tof_dropout: float = 0.03            # datasheet max-range spec is at a 90 % detection rate
     tof_outlier: float = 0.002           # fraction of returns replaced by a short ghost (0.3-0.95 x range)
     tof_zone_bias_m: Tuple[float, ...] = ()   # true per-zone offset added to every reading
+    self_occlusion: Optional[SelfOcclusion] = None  # the real rover's drum/deck in the head's view (CAD mask)
     fpv_noise_m: float = 0.005
     fpv_period_steps: int = 5           # 10 Hz
     fpv_fov_forward_m: Tuple[float, float] = (0.12, 0.45)
@@ -243,12 +245,12 @@ class PickupWorld:
         x, y, th = self.pose
         mx = x + math.cos(th) * g.mount_x_m - math.sin(th) * g.mount_y_m
         my = y + math.sin(th) * g.mount_x_m + math.cos(th) * g.mount_y_m
-        zones = self._cast_frame(mx, my, th + head)
+        zones = self._cast_frame(mx, my, th + head, self._head_deg)
         self._seq += 1
         pkt = ToFFramePacket(self._seq, int(self.t * 1e6), int(round(self._head_deg * 100)), tuple(zones))
         self._tof_q.append((pkt, self.t, self.get_pose()))
 
-    def _cast_frame(self, mx: float, my: float, heading: float) -> tuple:
+    def _cast_frame(self, mx: float, my: float, heading: float, head_deg: float = 0.0) -> tuple:
         """Ranges in mm for all zone beams of one frame (0 = no target in range). Vectorised over objects."""
         g = self.geom
         h = g.mount_height_m
@@ -287,10 +289,13 @@ class PickupWorld:
                 d = ray_box(mx, my, h, float(ux[i]), float(uy[i]), float(tan_d[i]), b, sb)
                 if d < sb:
                     sb = d
-            if not math.isfinite(sb) or sb >= g.max_range_m:
+            occ = None
+            if self.self_occlusion is not None:
+                occ = self.self_occlusion.occluder_m(head_deg, g.physical_zone(i))
+            if occ is None and (not math.isfinite(sb) or sb >= g.max_range_m):
                 out.append(0)
                 continue
-            true = sb / max(1e-6, math.cos(dep[i]))
+            true = occ if occ is not None else sb / max(1e-6, math.cos(dep[i]))
             r = self.rng.random()
             if r < self.tof_dropout:
                 out.append(0)
@@ -387,7 +392,7 @@ def calibrate_world_tof(world: "PickupWorld", seconds: float = 12.0):
     bare = PickupWorld(objects=[], pose=[5.0, 5.0, 0.0], geom=world.geom, seed=world.seed + 1000,
                        tof_noise_a_m=world.tof_noise_a_m, tof_noise_b=world.tof_noise_b,
                        tof_dropout=world.tof_dropout, tof_outlier=world.tof_outlier,
-                       tof_zone_bias_m=world.tof_zone_bias_m)
+                       tof_zone_bias_m=world.tof_zone_bias_m, self_occlusion=world.self_occlusion)
     frames = []
     bare.drive(0.0, 0.0, 0)
     for _ in range(int(seconds / bare.dt)):

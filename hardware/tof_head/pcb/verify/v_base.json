@@ -1,0 +1,76 @@
+{
+ "out_dir": "/tmp/sa/out_base",
+ "requirements_met": 2,
+ "requirements_total": 11,
+ "erc": {
+  "errors": 0,
+  "warnings": 0
+ },
+ "drc": {
+  "errors": 0,
+  "warnings": 0,
+  "unconnected": 0,
+  "parity_issues": 0
+ },
+ "fab": {
+  "gerber_ok": true,
+  "drill_ok": true
+ },
+ "requirements": {
+  "TB-01": {
+   "status": "unknown",
+   "evidence": "not graded",
+   "source": "none"
+  },
+  "TB-02": {
+   "status": "unknown",
+   "evidence": "not graded",
+   "source": "none"
+  },
+  "TB-03": {
+   "status": "unknown",
+   "evidence": "not graded",
+   "source": "none"
+  },
+  "TB-04": {
+   "status": "unknown",
+   "evidence": "not graded",
+   "source": "none"
+  },
+  "TB-05": {
+   "status": "unknown",
+   "evidence": "not graded",
+   "source": "none"
+  },
+  "TB-06": {
+   "status": "unknown",
+   "evidence": "not graded",
+   "source": "none"
+  },
+  "TB-07": {
+   "status": "unknown",
+   "evidence": "not graded",
+   "source": "none"
+  },
+  "TB-08": {
+   "status": "unknown",
+   "evidence": "not graded",
+   "source": "none"
+  },
+  "TB-09": {
+   "status": "met",
+   "evidence": "ERC {'available': True, 'errors': 0, 'warnings': 0, 'by_type': {}}; DRC {'available': True, 'errors': 0, 'warnings': 0, 'unconnected': 0, 'parity_issues': 0, 'by_type': {}, 'parity_by_type': {}}",
+   "source": "deterministic"
+  },
+  "TB-10": {
+   "status": "met",
+   "evidence": "gerber_ok=True drill_ok=True required_layers=True (14 files)",
+   "source": "deterministic"
+  },
+  "TB-11": {
+   "status": "unverified",
+   "evidence": "parts summary: {'available': True, 'provider': 'none', 'components': 22, 'pin_pad_mismatches': 0, 'not_on_pcb': 0, 'missing_mpn': 0, 'mpn_unverified': 22, 'mpn_not_found': 0}",
+   "source": "deterministic"
+  }
+ }
+}

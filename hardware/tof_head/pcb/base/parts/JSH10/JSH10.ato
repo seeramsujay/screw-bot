@@ -1,0 +1,18 @@
+import is_atomic_part
+import has_designator_prefix
+import has_part_picked
+
+component JSH10_package:
+    trait is_atomic_part<manufacturer="JST", partnumber="SM10B-SRSS-TB(LF)(SN)", footprint="JSH10.kicad_mod", symbol="JSH10.kicad_sym">
+    trait has_designator_prefix<prefix="J">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="NA", manufacturer="JST", partno="SM10B-SRSS-TB(LF)(SN)">
+    signal P1 ~ pin 1
+    signal P2 ~ pin 2
+    signal P3 ~ pin 3
+    signal P4 ~ pin 4
+    signal P5 ~ pin 5
+    signal P6 ~ pin 6
+    signal P7 ~ pin 7
+    signal P8 ~ pin 8
+    signal P9 ~ pin 9
+    signal P10 ~ pin 10

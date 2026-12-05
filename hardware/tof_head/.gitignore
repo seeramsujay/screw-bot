@@ -1,0 +1,12 @@
+# regenerable / intermediate outputs (cad/build_tof_head.py, pcb/build.sh)
+cad/out/*.brep
+cad/out/tof_head_on_rover.step
+pcb/*/scratch/
+pcb/*/layouts/
+pcb/*/.ato/
+pcb/*/build/
+pcb/*/*.kicad_prl
+pcb/*/*-backups/
+pcb/*/fp-info-cache
+pcb/*/placed.svg
+pcb/*/*.png

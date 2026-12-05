@@ -1,0 +1,10 @@
+import is_atomic_part
+import has_designator_prefix
+import has_part_picked
+
+component C22U_package:
+    trait is_atomic_part<manufacturer="Samsung Electro-Mechanics", partnumber="CL31A226KAHNNNE", footprint="C22U.kicad_mod", symbol="C22U.kicad_sym">
+    trait has_designator_prefix<prefix="C">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C12891", manufacturer="Samsung Electro-Mechanics", partno="CL31A226KAHNNNE">
+    signal p1 ~ pin 1
+    signal p2 ~ pin 2

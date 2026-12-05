@@ -1,0 +1,35 @@
+* I2C1 (VL53L5CX + AS5600, 1 MHz Fm+) rise time vs pull-up and bus capacitance
+* Open-drain driver modelled as a switch: Ron 100 ohm (VL53L5CX: VOL 0.4 V at 4 mA).
+* Releases at 2 us; rise time measured 30 % -> 70 % of 3.3 V (I2C-bus spec UM10204).
+* Fm+ limit: tr <= 120 ns, Fm (400 kHz): tr <= 300 ns.  VOL at the low level must be <= 0.4 V.
+.param vdd=3.3
+VDD vdd 0 {vdd}
+VCTL ctl 0 PULSE(5 0 2u 1n 1n 10u 20u)
+.model OD sw(vt=2.5 vh=0.1 ron=100 roff=1e9)
+* name: <R>_<C>
+.subckt BUS vdd ctl n R=1k C=60p
+Rp vdd n {R}
+Cb n 0 {C}
+S1 n 0 ctl 0 OD
+.ends
+X1k_30  vdd ctl a1 BUS R=1k   C=30p
+X1k_60  vdd ctl a2 BUS R=1k   C=60p
+X1k_100 vdd ctl a3 BUS R=1k   C=100p
+X22_30  vdd ctl b1 BUS R=2.2k C=30p
+X22_60  vdd ctl b2 BUS R=2.2k C=60p
+X22_100 vdd ctl b3 BUS R=2.2k C=100p
+X47_60  vdd ctl c2 BUS R=4.7k C=60p
+.tran 1n 6u
+.control
+run
+let lo = 0.3*3.3
+let hi = 0.7*3.3
+foreach n a1 a2 a3 b1 b2 b3 c2
+  meas tran t30 when v($n)=0.99 rise=1
+  meas tran t70 when v($n)=2.31 rise=1
+  meas tran vol find v($n) at=1.5u
+  let tr_ns = (t70 - t30)*1e9
+  echo "RESULT $n tr_ns=$&tr_ns vol=$&vol"
+end
+.endc
+.end

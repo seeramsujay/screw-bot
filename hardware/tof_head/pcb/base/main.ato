@@ -1,0 +1,132 @@
+import Electrical
+from "parts/AP2112K/AP2112K.ato" import AP2112K_package
+from "parts/AS5600/AS5600.ato" import AS5600_package
+from "parts/C100N/C100N.ato" import C100N_package
+from "parts/C10N/C10N.ato" import C10N_package
+from "parts/C10U/C10U.ato" import C10U_package
+from "parts/C1U/C1U.ato" import C1U_package
+from "parts/C22U/C22U.ato" import C22U_package
+from "parts/C2U2/C2U2.ato" import C2U2_package
+from "parts/DRV8833/DRV8833.ato" import DRV8833_package
+from "parts/JSH10/JSH10.ato" import JSH10_package
+from "parts/JSH2/JSH2.ato" import JSH2_package
+from "parts/JSH6/JSH6.ato" import JSH6_package
+from "parts/R0R5/R0R5.ato" import R0R5_package
+from "parts/R10K/R10K.ato" import R10K_package
+from "parts/R1K/R1K.ato" import R1K_package
+from "parts/TP/TP.ato" import TP_package
+
+module App:
+    """TOF-BASE: DRV8833 head motor driver, AS5600 head encoder, 3V3 LDO, I2C pull-ups"""
+    n_gnd = new Electrical
+    n_in1 = new Electrical
+    n_in2 = new Electrical
+    n_int = new Electrical
+    n_isense = new Electrical
+    n_lpn = new Electrical
+    n_mot_a = new Electrical
+    n_mot_b = new Electrical
+    n_nfault = new Electrical
+    n_nsleep = new Electrical
+    n_scl = new Electrical
+    n_sda = new Electrical
+    n_v3v3 = new Electrical
+    n_v5 = new Electrical
+    n_vcp = new Electrical
+    n_vint = new Electrical
+    n_vmot = new Electrical
+    u_drv = new DRV8833_package
+    u_drv.NSLEEP ~ n_nsleep
+    u_drv.AOUT1 ~ n_mot_a
+    u_drv.AOUT2 ~ n_mot_b
+    u_drv.AISEN ~ n_isense
+    u_drv.BISEN ~ n_gnd
+    u_drv.NFAULT ~ n_nfault
+    u_drv.BIN1 ~ n_gnd
+    u_drv.BIN2 ~ n_gnd
+    u_drv.VCP ~ n_vcp
+    u_drv.VM ~ n_vmot
+    u_drv.GND ~ n_gnd
+    u_drv.VINT ~ n_vint
+    u_drv.AIN1 ~ n_in1
+    u_drv.AIN2 ~ n_in2
+    r_sense = new R0R5_package
+    r_sense.p1 ~ n_isense
+    r_sense.p2 ~ n_gnd
+    c_vcp = new C10N_package
+    c_vcp.p1 ~ n_vcp
+    c_vcp.p2 ~ n_vmot
+    c_vint = new C2U2_package
+    c_vint.p1 ~ n_vint
+    c_vint.p2 ~ n_gnd
+    c_vm_bulk = new C22U_package
+    c_vm_bulk.p1 ~ n_vmot
+    c_vm_bulk.p2 ~ n_gnd
+    c_vm_hf = new C100N_package
+    c_vm_hf.p1 ~ n_vmot
+    c_vm_hf.p2 ~ n_gnd
+    r_nsleep = new R10K_package
+    r_nsleep.p1 ~ n_v3v3
+    r_nsleep.p2 ~ n_nsleep
+    r_fault = new R10K_package
+    r_fault.p1 ~ n_v3v3
+    r_fault.p2 ~ n_nfault
+    tp_fault = new TP_package
+    tp_fault.TP ~ n_nfault
+    u_enc = new AS5600_package
+    u_enc.VDD5V ~ n_v3v3
+    u_enc.VDD3V3 ~ n_v3v3
+    u_enc.GND ~ n_gnd
+    u_enc.SDA ~ n_sda
+    u_enc.SCL ~ n_scl
+    u_enc.DIR ~ n_gnd
+    c_enc_hf = new C100N_package
+    c_enc_hf.p1 ~ n_v3v3
+    c_enc_hf.p2 ~ n_gnd
+    c_enc_bulk = new C1U_package
+    c_enc_bulk.p1 ~ n_v3v3
+    c_enc_bulk.p2 ~ n_gnd
+    u_ldo = new AP2112K_package
+    u_ldo.VIN ~ n_v5
+    u_ldo.EN ~ n_v5
+    u_ldo.GND ~ n_gnd
+    u_ldo.VOUT ~ n_v3v3
+    c_ldo_in = new C1U_package
+    c_ldo_in.p1 ~ n_v5
+    c_ldo_in.p2 ~ n_gnd
+    c_ldo_in_bulk = new C10U_package
+    c_ldo_in_bulk.p1 ~ n_v5
+    c_ldo_in_bulk.p2 ~ n_gnd
+    c_ldo_out = new C1U_package
+    c_ldo_out.p1 ~ n_v3v3
+    c_ldo_out.p2 ~ n_gnd
+    c_ldo_out_bulk = new C10U_package
+    c_ldo_out_bulk.p1 ~ n_v3v3
+    c_ldo_out_bulk.p2 ~ n_gnd
+    r_sda = new R1K_package
+    r_sda.p1 ~ n_v3v3
+    r_sda.p2 ~ n_sda
+    r_scl = new R1K_package
+    r_scl.p1 ~ n_v3v3
+    r_scl.p2 ~ n_scl
+    j_mcu = new JSH10_package
+    j_mcu.P1 ~ n_vmot
+    j_mcu.P2 ~ n_gnd
+    j_mcu.P3 ~ n_v5
+    j_mcu.P4 ~ n_gnd
+    j_mcu.P5 ~ n_sda
+    j_mcu.P6 ~ n_scl
+    j_mcu.P7 ~ n_in1
+    j_mcu.P8 ~ n_in2
+    j_mcu.P9 ~ n_lpn
+    j_mcu.P10 ~ n_int
+    j_head = new JSH6_package
+    j_head.P1 ~ n_v3v3
+    j_head.P2 ~ n_gnd
+    j_head.P3 ~ n_sda
+    j_head.P4 ~ n_scl
+    j_head.P5 ~ n_lpn
+    j_head.P6 ~ n_int
+    j_motor = new JSH2_package
+    j_motor.P1 ~ n_mot_a
+    j_motor.P2 ~ n_mot_b
